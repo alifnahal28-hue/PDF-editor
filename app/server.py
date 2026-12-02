@@ -1,0 +1,696 @@
+"""Flask local server and session-based Undo/Redo API for OmniPDF Studio."""
+
+from __future__ import annotations
+
+import base64
+import io
+import os
+import shutil
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from flask import Flask, Response, jsonify, render_template, request, send_file
+
+from app import ocr_engine, pdf_editor_engine, pdf_inspector, sample_generator, watermark_engine
+
+
+@dataclass
+class PdfSession:
+    session_id: str
+    filename: str
+    work_dir: str
+    snapshots: list[str] = field(default_factory=list)
+    cursor: int = -1
+    labels: list[str] = field(default_factory=list)
+
+    @property
+    def current_pdf(self) -> str:
+        return self.snapshots[self.cursor]
+
+    def push_snapshot(self, path: str, label: str = "Edit") -> None:
+        # Discard redo branch
+        for old in self.snapshots[self.cursor + 1 :]:
+            if os.path.exists(old):
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+        self.snapshots = self.snapshots[: self.cursor + 1]
+        self.labels = self.labels[: self.cursor + 1]
+
+        # Keep up to 40 history states per session to bound disk usage
+        if len(self.snapshots) >= 40:
+            dropped = self.snapshots.pop(0)
+            self.labels.pop(0)
+            if os.path.exists(dropped):
+                try:
+                    os.remove(dropped)
+                except OSError:
+                    pass
+            self.cursor -= 1
+
+        self.snapshots.append(path)
+        self.labels.append(label)
+        self.cursor = len(self.snapshots) - 1
+
+    def next_snapshot_path(self) -> str:
+        return os.path.join(self.work_dir, f"rev_{uuid.uuid4().hex[:10]}.pdf")
+
+    def can_undo(self) -> bool:
+        return self.cursor > 0
+
+    def can_redo(self) -> bool:
+        return 0 <= self.cursor < len(self.snapshots) - 1
+
+    def undo(self) -> bool:
+        if not self.can_undo():
+            return False
+        self.cursor -= 1
+        return True
+
+    def redo(self) -> bool:
+        if not self.can_redo():
+            return False
+        self.cursor += 1
+        return True
+
+    def state_dict(self) -> dict[str, Any]:
+        info = pdf_inspector.inspect_document(self.current_pdf)
+        info["session_id"] = self.session_id
+        info["filename"] = self.filename
+        info["can_undo"] = self.can_undo()
+        info["can_redo"] = self.can_redo()
+        info["history_index"] = self.cursor
+        info["history_count"] = len(self.snapshots)
+        info["last_action"] = self.labels[self.cursor] if self.cursor >= 0 else ""
+        return info
+
+
+def _decode_image_payload() -> bytes:
+    """Read image bytes either from multipart file field `file` or JSON base64 `image_b64`."""
+    if "file" in request.files:
+        return request.files["file"].read()
+    data = request.get_json(silent=True) or {}
+    b64 = data.get("image_b64", "")
+    if "," in b64:
+        b64 = b64.split(",", 1)[1]
+    if not b64:
+        raise ValueError("Missing image file or image_b64 payload")
+    return base64.b64decode(b64)
+
+
+def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = None) -> Flask:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    app = Flask(
+        __name__,
+        template_folder=os.path.join(base_dir, "templates"),
+        static_folder=os.path.join(base_dir, "static"),
+    )
+    app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB PDFs supported
+    root_dir = sessions_root or os.path.join(tempfile.gettempdir(), "omnipdf_studio_sessions")
+    os.makedirs(root_dir, exist_ok=True)
+    sessions: dict[str, PdfSession] = {}
+
+    def _new_session(filename: str, builder: Callable[[str], None], label: str = "Open") -> PdfSession:
+        sid = uuid.uuid4().hex[:12]
+        sdir = os.path.join(root_dir, sid)
+        os.makedirs(sdir, exist_ok=True)
+        sess = PdfSession(session_id=sid, filename=filename, work_dir=sdir)
+        first_path = sess.next_snapshot_path()
+        builder(first_path)
+        sess.push_snapshot(first_path, label=label)
+        sessions[sid] = sess
+        return sess
+
+    def _get_session(sid: str) -> PdfSession:
+        sess = sessions.get(sid)
+        if not sess:
+            raise KeyError(f"Unknown session {sid}")
+        return sess
+
+    def _apply_edit(sid: str, label: str, fn: Callable[[str, str], dict[str, Any]]) -> Any:
+        sess = _get_session(sid)
+        out_path = sess.next_snapshot_path()
+        result = fn(sess.current_pdf, out_path)
+        if not os.path.exists(out_path):
+            raise RuntimeError("Edit operation did not produce an output PDF")
+        sess.push_snapshot(out_path, label=label)
+        payload = {"result": result, "doc": sess.state_dict()}
+        return jsonify(payload)
+
+    # Pre-seed an initial session if launched with a CLI file path
+    initial_session_id: str | None = None
+    if initial_pdf_path and os.path.isfile(initial_pdf_path):
+        s = _new_session(
+            os.path.basename(initial_pdf_path),
+            lambda dst: shutil.copyfile(initial_pdf_path, dst),
+            label="Opened CLI PDF",
+        )
+        initial_session_id = s.session_id
+
+    @app.errorhandler(Exception)
+    def handle_error(err: Exception):
+        code = 404 if isinstance(err, KeyError) else 400 if isinstance(err, (ValueError, IndexError)) else 500
+        return jsonify({"error": str(err)}), code
+
+    @app.route("/")
+    def index():
+        return render_template("index.html", initial_session_id=initial_session_id or "")
+
+    @app.route("/api/sessions/upload", methods=["POST"])
+    def upload_pdf():
+        if "file" not in request.files:
+            raise ValueError("No PDF file uploaded")
+        f = request.files["file"]
+        fname = os.path.basename(f.filename or "document.pdf")
+        if not fname.lower().endswith(".pdf"):
+            fname += ".pdf"
+
+        def save_uploaded(dst: str) -> None:
+            f.save(dst)
+
+        sess = _new_session(fname, save_uploaded, label="Upload PDF")
+        return jsonify(sess.state_dict())
+
+    @app.route("/api/sessions/blank", methods=["POST"])
+    def blank_pdf():
+        data = request.get_json(silent=True) or {}
+        w = float(data.get("width", 595.0))
+        h = float(data.get("height", 842.0))
+        sess = _new_session(
+            "untitled.pdf",
+            lambda dst: pdf_editor_engine.create_blank_pdf(dst, width=w, height=h),
+            label="New Blank PDF",
+        )
+        return jsonify(sess.state_dict())
+
+    @app.route("/api/sessions/demo", methods=["POST"])
+    def demo_pdf():
+        data = request.get_json(silent=True) or {}
+        kind = data.get("kind", "vector")
+        if kind == "scanned":
+            sess = _new_session(
+                "demo_scanned_watermarked.pdf",
+                lambda dst: sample_generator.generate_scanned_demo_pdf(dst),
+                label="Demo Scanned PDF",
+            )
+        else:
+            sess = _new_session(
+                "demo_watermarked_report.pdf",
+                lambda dst: sample_generator.generate_demo_pdf(dst),
+                label="Demo Watermarked PDF",
+            )
+        return jsonify(sess.state_dict())
+
+    @app.route("/api/sessions/<sid>/info", methods=["GET"])
+    def session_info(sid: str):
+        return jsonify(_get_session(sid).state_dict())
+
+    @app.route("/api/sessions/<sid>/undo", methods=["POST"])
+    def undo(sid: str):
+        sess = _get_session(sid)
+        if not sess.undo():
+            return jsonify({"error": "Nothing to undo"}), 400
+        return jsonify(sess.state_dict())
+
+    @app.route("/api/sessions/<sid>/redo", methods=["POST"])
+    def redo(sid: str):
+        sess = _get_session(sid)
+        if not sess.redo():
+            return jsonify({"error": "Nothing to redo"}), 400
+        return jsonify(sess.state_dict())
+
+    @app.route("/api/sessions/<sid>/download", methods=["GET"])
+    def download_pdf(sid: str):
+        sess = _get_session(sid)
+        out_name = sess.filename
+        if not out_name.lower().endswith(".pdf"):
+            out_name += ".pdf"
+        return send_file(sess.current_pdf, mimetype="application/pdf", as_attachment=True, download_name=out_name)
+
+    @app.route("/api/sessions/<sid>/pages/<int:pidx>/render", methods=["GET"])
+    def render_page(sid: str, pidx: int):
+        sess = _get_session(sid)
+        zoom = max(0.25, min(4.0, float(request.args.get("zoom", 1.5))))
+        png = pdf_inspector.render_page_png(sess.current_pdf, pidx, zoom=zoom)
+        resp = Response(png, mimetype="image/png")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/api/sessions/<sid>/pages/<int:pidx>/inspect", methods=["GET"])
+    def inspect_page_route(sid: str, pidx: int):
+        sess = _get_session(sid)
+        return jsonify(pdf_inspector.inspect_page(sess.current_pdf, pidx))
+
+    @app.route("/api/sessions/<sid>/pages/<int:pidx>/stream", methods=["GET"])
+    def get_stream(sid: str, pidx: int):
+        sess = _get_session(sid)
+        return jsonify({"stream": pdf_inspector.get_raw_content_stream(sess.current_pdf, pidx)})
+
+    @app.route("/api/sessions/<sid>/pages/<int:pidx>/stream", methods=["POST"])
+    def set_stream(sid: str, pidx: int):
+        data = request.get_json(force=True)
+        stream_text = data.get("stream", "")
+        return _apply_edit(
+            sid,
+            f"Edit Raw Stream p.{pidx + 1}",
+            lambda src, dst: pdf_editor_engine.update_raw_stream(src, dst, pidx, stream_text),
+        )
+
+    @app.route("/api/sessions/<sid>/images/<int:xref>", methods=["GET"])
+    def get_image(sid: str, xref: int):
+        sess = _get_session(sid)
+        raw, mime = pdf_inspector.extract_image_data_uri(sess.current_pdf, xref)
+        dl = request.args.get("download") == "1"
+        ext = "jpg" if mime == "image/jpeg" else mime.split("/")[-1]
+        return send_file(
+            io.BytesIO(raw),
+            mimetype=mime,
+            as_attachment=dl,
+            download_name=f"image_{xref}.{ext}",
+        )
+
+    @app.route("/api/sessions/<sid>/watermarks", methods=["GET"])
+    def scan_watermarks(sid: str):
+        sess = _get_session(sid)
+        return jsonify(watermark_engine.detect_watermarks(sess.current_pdf))
+
+    @app.route("/api/sessions/<sid>/watermarks/remove", methods=["POST"])
+    def remove_watermarks_route(sid: str):
+        plan = request.get_json(force=True) or {}
+        return _apply_edit(
+            sid,
+            "Remove Watermarks",
+            lambda src, dst: watermark_engine.remove_watermarks(src, dst, plan),
+        )
+
+    @app.route("/api/sessions/<sid>/text/edit", methods=["POST"])
+    def edit_text_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Edit Text",
+            lambda src, dst: pdf_editor_engine.edit_text_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                old_bbox=d["old_bbox"],
+                new_text=d["new_text"],
+                new_bbox=d.get("new_bbox"),
+                font=d.get("font", "helv"),
+                fontsize=float(d.get("fontsize", 12.0)),
+                color=d.get("color", "#000000"),
+                bold=bool(d.get("bold", False)),
+                italic=bool(d.get("italic", False)),
+                angle=float(d.get("angle", 0.0)),
+                align=d.get("align", "left"),
+                old_text=d.get("old_text"),
+                old_angle=float(d.get("old_angle", 0.0)),
+                cover_bg=d.get("cover_bg"),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/text/add", methods=["POST"])
+    def add_text_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Add Text",
+            lambda src, dst: pdf_editor_engine.add_text_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                x=float(d["x"]),
+                y=float(d["y"]),
+                text=d["text"],
+                font=d.get("font", "helv"),
+                fontsize=float(d.get("fontsize", 14.0)),
+                color=d.get("color", "#000000"),
+                bold=bool(d.get("bold", False)),
+                italic=bool(d.get("italic", False)),
+                angle=float(d.get("angle", 0.0)),
+                width=d.get("width"),
+                align=d.get("align", "left"),
+                opacity=float(d.get("opacity", 1.0)),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/text/delete", methods=["POST"])
+    def delete_text_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Delete Text",
+            lambda src, dst: pdf_editor_engine.delete_text_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                bbox=d["bbox"],
+                exact_text=d.get("exact_text"),
+                angle=float(d.get("angle", 0.0)),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/images/add", methods=["POST"])
+    def add_image_route(sid: str):
+        if request.content_type and "multipart/form-data" in request.content_type:
+            img_bytes = _decode_image_payload()
+            pidx = int(request.form["page_index"])
+            bbox = [float(request.form[k]) for k in ("x0", "y0", "x1", "y1")]
+            angle = float(request.form.get("angle", 0.0))
+            opacity = float(request.form.get("opacity", 1.0))
+        else:
+            d = request.get_json(force=True)
+            img_bytes = _decode_image_payload()
+            pidx = int(d["page_index"])
+            bbox = [float(v) for v in d["bbox"]]
+            angle = float(d.get("angle", 0.0))
+            opacity = float(d.get("opacity", 1.0))
+        return _apply_edit(
+            sid,
+            "Add Image",
+            lambda src, dst: pdf_editor_engine.add_image_element(src, dst, pidx, img_bytes, bbox, angle, opacity),
+        )
+
+    @app.route("/api/sessions/<sid>/images/transform", methods=["POST"])
+    def transform_image_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Edit Image",
+            lambda src, dst: pdf_editor_engine.transform_image_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                xref=int(d["xref"]),
+                old_bbox=d["old_bbox"],
+                new_bbox=d.get("new_bbox", d["old_bbox"]),
+                angle=float(d.get("angle", 0.0)),
+                opacity=float(d.get("opacity", 1.0)),
+                flip_h=bool(d.get("flip_h", False)),
+                flip_v=bool(d.get("flip_v", False)),
+                brightness=float(d.get("brightness", 1.0)),
+                contrast=float(d.get("contrast", 1.0)),
+                grayscale=bool(d.get("grayscale", False)),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/images/replace", methods=["POST"])
+    def replace_image_route(sid: str):
+        if request.content_type and "multipart/form-data" in request.content_type:
+            img_bytes = _decode_image_payload()
+            pidx = int(request.form["page_index"])
+            old_bbox = [float(request.form[k]) for k in ("x0", "y0", "x1", "y1")]
+            old_xref = int(request.form["xref"]) if request.form.get("xref") else None
+        else:
+            d = request.get_json(force=True)
+            img_bytes = _decode_image_payload()
+            pidx = int(d["page_index"])
+            old_bbox = [float(v) for v in d["old_bbox"]]
+            old_xref = int(d["xref"]) if d.get("xref") is not None else None
+        return _apply_edit(
+            sid,
+            "Replace Image",
+            lambda src, dst: pdf_editor_engine.replace_image_element(src, dst, pidx, old_bbox, img_bytes, old_xref),
+        )
+
+    @app.route("/api/sessions/<sid>/images/delete", methods=["POST"])
+    def delete_image_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Delete Image",
+            lambda src, dst: pdf_editor_engine.delete_image_element(
+                src, dst, page_index=int(d["page_index"]), bbox=d["bbox"], xref=d.get("xref")
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/vectors/add", methods=["POST"])
+    def add_vector_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            f"Add {d.get('shape_type', 'Shape').title()}",
+            lambda src, dst: pdf_editor_engine.add_shape_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                shape_type=d.get("shape_type", "rect"),
+                bbox=d.get("bbox"),
+                stroke_color=d.get("stroke_color", "#2563eb"),
+                fill_color=d.get("fill_color"),
+                stroke_width=float(d.get("stroke_width", 2.0)),
+                opacity=float(d.get("opacity", 1.0)),
+                points=d.get("points"),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/vectors/edit", methods=["POST"])
+    def edit_vector_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Edit Vector Graphic",
+            lambda src, dst: pdf_editor_engine.edit_vector_element(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                drawing_index=int(d["drawing_index"]),
+                old_bbox=d["old_bbox"],
+                new_bbox=d.get("new_bbox"),
+                stroke_color=d.get("stroke_color"),
+                fill_color=d.get("fill_color"),
+                stroke_width=float(d["stroke_width"]) if d.get("stroke_width") is not None else None,
+                opacity=float(d["opacity"]) if d.get("opacity") is not None else None,
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/vectors/delete", methods=["POST"])
+    def delete_vector_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Delete Vector Graphic",
+            lambda src, dst: pdf_editor_engine.delete_vector_element(
+                src, dst, page_index=int(d["page_index"]), bbox=d["bbox"]
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/redact", methods=["POST"])
+    def redact_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Permanent Redaction",
+            lambda src, dst: pdf_editor_engine.apply_redact_box(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                bbox=d["bbox"],
+                fill_color=d.get("fill_color", "#000000"),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/annotations/add", methods=["POST"])
+    def add_annot_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Add Annotation",
+            lambda src, dst: pdf_editor_engine.add_annotation(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                annot_type=d.get("annot_type", "note"),
+                bbox=d["bbox"],
+                content=d.get("content", ""),
+                title=d.get("title", "OmniPDF Studio"),
+                color=d.get("color", "#fef08a"),
+                uri=d.get("uri"),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/annotations/update", methods=["POST"])
+    def update_annot_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Update Annotation",
+            lambda src, dst: pdf_editor_engine.update_annotation(
+                src,
+                dst,
+                page_index=int(d["page_index"]),
+                xref=int(d["xref"]),
+                content=d.get("content"),
+                bbox=d.get("bbox"),
+                color=d.get("color"),
+                opacity=float(d["opacity"]) if d.get("opacity") is not None else None,
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/annotations/delete", methods=["POST"])
+    def delete_annot_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Delete Annotation",
+            lambda src, dst: pdf_editor_engine.delete_annotation(
+                src, dst, page_index=int(d["page_index"]), xref=int(d["xref"])
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/annotations/flatten", methods=["POST"])
+    def flatten_annot_route(sid: str):
+        d = request.get_json(silent=True) or {}
+        return _apply_edit(
+            sid,
+            "Flatten Forms & Annotations",
+            lambda src, dst: pdf_editor_engine.flatten_annotations(
+                src, dst, annots=bool(d.get("annots", True)), widgets=bool(d.get("widgets", True))
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/widgets/update", methods=["POST"])
+    def update_widget_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Update Form Field",
+            lambda src, dst: pdf_editor_engine.update_widget_value(
+                src, dst, page_index=int(d["page_index"]), xref=int(d["xref"]), value=d["value"]
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/reorder", methods=["POST"])
+    def reorder_pages_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Reorder Pages",
+            lambda src, dst: pdf_editor_engine.reorder_pages(src, dst, [int(i) for i in d["order"]]),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/rotate", methods=["POST"])
+    def rotate_page_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Rotate Page",
+            lambda src, dst: pdf_editor_engine.rotate_page(
+                src, dst, page_index=int(d["page_index"]), delta_deg=int(d.get("delta_deg", 90))
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/crop", methods=["POST"])
+    def crop_page_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Crop Page",
+            lambda src, dst: pdf_editor_engine.crop_page(
+                src, dst, page_index=int(d["page_index"]), crop_bbox=[float(v) for v in d["bbox"]]
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/duplicate", methods=["POST"])
+    def duplicate_page_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Duplicate Page",
+            lambda src, dst: pdf_editor_engine.duplicate_page(src, dst, page_index=int(d["page_index"])),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/delete", methods=["POST"])
+    def delete_page_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Delete Page",
+            lambda src, dst: pdf_editor_engine.delete_page(src, dst, page_index=int(d["page_index"])),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/insert_blank", methods=["POST"])
+    def insert_blank_route(sid: str):
+        d = request.get_json(silent=True) or {}
+        return _apply_edit(
+            sid,
+            "Insert Blank Page",
+            lambda src, dst: pdf_editor_engine.insert_blank_page(
+                src,
+                dst,
+                insert_at=int(d.get("insert_at", -1)),
+                width=float(d.get("width", 595.0)),
+                height=float(d.get("height", 842.0)),
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/pages/merge", methods=["POST"])
+    def merge_pdf_route(sid: str):
+        if "file" not in request.files:
+            raise ValueError("Missing PDF file to merge")
+        f = request.files["file"]
+        insert_at = int(request.form.get("insert_at", -1))
+        tmp_extra = os.path.join(_get_session(sid).work_dir, f"merge_{uuid.uuid4().hex[:8]}.pdf")
+        f.save(tmp_extra)
+        try:
+            return _apply_edit(
+                sid,
+                f"Merge {os.path.basename(f.filename or 'PDF')}",
+                lambda src, dst: pdf_editor_engine.merge_pdf(src, tmp_extra, dst, insert_at=insert_at),
+            )
+        finally:
+            if os.path.exists(tmp_extra):
+                try:
+                    os.remove(tmp_extra)
+                except OSError:
+                    pass
+
+    @app.route("/api/sessions/<sid>/pages/extract", methods=["POST"])
+    def extract_pages_route(sid: str):
+        sess = _get_session(sid)
+        d = request.get_json(force=True)
+        indices = [int(i) for i in d["pages"]]
+        out_tmp = os.path.join(sess.work_dir, f"extract_{uuid.uuid4().hex[:8]}.pdf")
+        pdf_editor_engine.extract_pages(sess.current_pdf, out_tmp, indices)
+        return send_file(out_tmp, mimetype="application/pdf", as_attachment=True, download_name="extracted_pages.pdf")
+
+    @app.route("/api/sessions/<sid>/metadata", methods=["POST"])
+    def metadata_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Update Metadata",
+            lambda src, dst: pdf_editor_engine.update_metadata(src, dst, d),
+        )
+
+    @app.route("/api/sessions/<sid>/ocg/toggle", methods=["POST"])
+    def ocg_toggle_route(sid: str):
+        d = request.get_json(force=True)
+        return _apply_edit(
+            sid,
+            "Toggle Layer Visibility",
+            lambda src, dst: pdf_editor_engine.toggle_ocg_layer(
+                src, dst, xref=int(d["xref"]), visible=bool(d["visible"])
+            ),
+        )
+
+    @app.route("/api/sessions/<sid>/ocr", methods=["POST"])
+    def ocr_route(sid: str):
+        sess = _get_session(sid)
+        d = request.get_json(force=True)
+        pidx = int(d["page_index"])
+        mode = d.get("mode", "preview")
+        dpi = int(d.get("dpi", 200))
+        if mode == "preview":
+            items = ocr_engine.run_ocr_on_page(sess.current_pdf, pidx, dpi=dpi)
+            return jsonify({"items": items})
+        return _apply_edit(
+            sid,
+            f"OCR Page {pidx + 1} ({mode})",
+            lambda src, dst: ocr_engine.apply_ocr_to_page(src, dst, pidx, mode=mode, dpi=dpi),
+        )
+
+    return app

@@ -1,0 +1,9 @@
+[project]
+name = "omnipdf-studio"
+version = "1.0.0"
+description = "Full-spectrum local PDF editor and multi-layer watermark removal studio"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
