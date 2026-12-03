@@ -14,6 +14,7 @@ from typing import Any, Callable
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from app import ocr_engine, pdf_editor_engine, pdf_inspector, sample_generator, watermark_engine
+from app.projects_store import ProjectStore
 
 
 @dataclass
@@ -76,10 +77,15 @@ class PdfSession:
         self.cursor += 1
         return True
 
+    @property
+    def revision(self) -> str:
+        return f"{self.cursor}_{os.path.splitext(os.path.basename(self.current_pdf))[0]}"
+
     def state_dict(self) -> dict[str, Any]:
-        info = pdf_inspector.inspect_document(self.current_pdf)
+        info = pdf_inspector.inspect_document(self.current_pdf, include_xobjects=False)
         info["session_id"] = self.session_id
         info["filename"] = self.filename
+        info["revision"] = self.revision
         info["can_undo"] = self.can_undo()
         info["can_redo"] = self.can_redo()
         info["history_index"] = self.cursor
@@ -109,12 +115,30 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         static_folder=os.path.join(base_dir, "static"),
     )
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB PDFs supported
-    root_dir = sessions_root or os.path.join(tempfile.gettempdir(), "omnipdf_studio_sessions")
+    root_dir = sessions_root or os.path.join(os.path.expanduser("~"), ".omnipdf_studio", "projects")
     os.makedirs(root_dir, exist_ok=True)
+    store = ProjectStore(root_dir)
     sessions: dict[str, PdfSession] = {}
 
-    def _new_session(filename: str, builder: Callable[[str], None], label: str = "Open") -> PdfSession:
-        sid = uuid.uuid4().hex[:12]
+    def _sync_store(sess: PdfSession, label: str, page_count: int | None = None) -> None:
+        try:
+            store.upsert_project(
+                project_id=sess.session_id,
+                filename=sess.filename,
+                pdf_path=sess.current_pdf,
+                last_action=label,
+                page_count=page_count,
+            )
+        except Exception:
+            pass
+
+    def _new_session(
+        filename: str,
+        builder: Callable[[str], None],
+        label: str = "Open",
+        sid: str | None = None,
+    ) -> PdfSession:
+        sid = sid or uuid.uuid4().hex[:12]
         sdir = os.path.join(root_dir, sid)
         os.makedirs(sdir, exist_ok=True)
         sess = PdfSession(session_id=sid, filename=filename, work_dir=sdir)
@@ -122,23 +146,55 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         builder(first_path)
         sess.push_snapshot(first_path, label=label)
         sessions[sid] = sess
+        _sync_store(sess, label)
         return sess
 
     def _get_session(sid: str) -> PdfSession:
         sess = sessions.get(sid)
         if not sess:
-            raise KeyError(f"Unknown session {sid}")
+            # Lazily reopen persisted project if server restarted
+            latest_pdf, _, fname = store.get_project_paths(sid)
+            sess = _new_session(
+                fname,
+                lambda dst: shutil.copyfile(latest_pdf, dst),
+                label="Reopened",
+                sid=sid,
+            )
         return sess
 
-    def _apply_edit(sid: str, label: str, fn: Callable[[str, str], dict[str, Any]]) -> Any:
+    def _active_page_data(sess: PdfSession, pidx_hint: int | None = None) -> dict[str, Any]:
+        doc_state = sess.state_dict()
+        pcount = max(1, int(doc_state.get("page_count", 1)))
+        idx = max(0, min(pcount - 1, int(pidx_hint if pidx_hint is not None else 0)))
+        return pdf_inspector.inspect_page(sess.current_pdf, idx)
+
+    def _apply_edit(sid: str, label: str, fn: Callable[[str, str], dict[str, Any]], active_page: int | None = None) -> Any:
         sess = _get_session(sid)
         out_path = sess.next_snapshot_path()
         result = fn(sess.current_pdf, out_path)
         if not os.path.exists(out_path):
             raise RuntimeError("Edit operation did not produce an output PDF")
         sess.push_snapshot(out_path, label=label)
-        payload = {"result": result, "doc": sess.state_dict()}
-        return jsonify(payload)
+        doc_state = sess.state_dict()
+        _sync_store(sess, label, page_count=doc_state.get("page_count"))
+
+        pidx = active_page
+        if pidx is None:
+            data = request.get_json(silent=True) or {}
+            if "active_page" in data:
+                pidx = int(data["active_page"])
+            elif "page_index" in data:
+                pidx = int(data["page_index"])
+            elif request.form.get("active_page"):
+                pidx = int(request.form["active_page"])
+            elif request.form.get("page_index"):
+                pidx = int(request.form["page_index"])
+            elif request.args.get("page_index"):
+                pidx = int(request.args["page_index"])
+            else:
+                pidx = 0
+        page_data = _active_page_data(sess, pidx)
+        return jsonify({"result": result, "doc": doc_state, "page_data": page_data})
 
     # Pre-seed an initial session if launched with a CLI file path
     initial_session_id: str | None = None
@@ -159,6 +215,49 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
     def index():
         return render_template("index.html", initial_session_id=initial_session_id or "")
 
+    # --- Persistent Start Menu / Recent Projects API ---
+    @app.route("/api/projects", methods=["GET"])
+    def list_projects():
+        projects = store.list_projects()
+        for p in projects:
+            p["thumb_url"] = f"/api/projects/{p['project_id']}/thumb?v={int(p.get('updated_ts', 0))}"
+        return jsonify({"projects": projects})
+
+    @app.route("/api/projects/<pid>/thumb", methods=["GET"])
+    def project_thumb(pid: str):
+        _, thumb_path, _ = store.get_project_paths(pid)
+        if not os.path.isfile(thumb_path):
+            raise KeyError(f"Thumbnail not found for {pid}")
+        resp = send_file(thumb_path, mimetype="image/png")
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+        return resp
+
+    @app.route("/api/projects/<pid>/open", methods=["POST"])
+    def open_project(pid: str):
+        sess = _get_session(pid)
+        data = request.get_json(silent=True) or {}
+        pidx = int(data.get("page_index", 0))
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, pidx)
+        return jsonify(doc_state)
+
+    @app.route("/api/projects/<pid>/rename", methods=["POST"])
+    def rename_project(pid: str):
+        data = request.get_json(force=True)
+        new_name = str(data.get("filename", "")).strip()
+        if not new_name:
+            raise ValueError("Filename cannot be empty")
+        entry = store.rename_project(pid, new_name)
+        if pid in sessions:
+            sessions[pid].filename = entry["filename"]
+        return jsonify({"project": entry})
+
+    @app.route("/api/projects/<pid>", methods=["DELETE"])
+    def delete_project(pid: str):
+        sessions.pop(pid, None)
+        store.delete_project(pid)
+        return jsonify({"ok": True})
+
     @app.route("/api/sessions/upload", methods=["POST"])
     def upload_pdf():
         if "file" not in request.files:
@@ -171,8 +270,10 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         def save_uploaded(dst: str) -> None:
             f.save(dst)
 
-        sess = _new_session(fname, save_uploaded, label="Upload PDF")
-        return jsonify(sess.state_dict())
+        sess = _new_session(fname, save_uploaded, label="Uploaded PDF")
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, 0)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/blank", methods=["POST"])
     def blank_pdf():
@@ -184,7 +285,9 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
             lambda dst: pdf_editor_engine.create_blank_pdf(dst, width=w, height=h),
             label="New Blank PDF",
         )
-        return jsonify(sess.state_dict())
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, 0)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/demo", methods=["POST"])
     def demo_pdf():
@@ -202,25 +305,42 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
                 lambda dst: sample_generator.generate_demo_pdf(dst),
                 label="Demo Watermarked PDF",
             )
-        return jsonify(sess.state_dict())
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, 0)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/<sid>/info", methods=["GET"])
     def session_info(sid: str):
-        return jsonify(_get_session(sid).state_dict())
+        sess = _get_session(sid)
+        doc_state = sess.state_dict()
+        if request.args.get("include_page") == "1":
+            pidx = int(request.args.get("page_index", 0))
+            doc_state["page_data"] = _active_page_data(sess, pidx)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/<sid>/undo", methods=["POST"])
     def undo(sid: str):
         sess = _get_session(sid)
         if not sess.undo():
             return jsonify({"error": "Nothing to undo"}), 400
-        return jsonify(sess.state_dict())
+        _sync_store(sess, f"Undo: {sess.labels[sess.cursor]}")
+        data = request.get_json(silent=True) or {}
+        pidx = int(data.get("page_index", 0))
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, pidx)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/<sid>/redo", methods=["POST"])
     def redo(sid: str):
         sess = _get_session(sid)
         if not sess.redo():
             return jsonify({"error": "Nothing to redo"}), 400
-        return jsonify(sess.state_dict())
+        _sync_store(sess, f"Redo: {sess.labels[sess.cursor]}")
+        data = request.get_json(silent=True) or {}
+        pidx = int(data.get("page_index", 0))
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = _active_page_data(sess, pidx)
+        return jsonify(doc_state)
 
     @app.route("/api/sessions/<sid>/download", methods=["GET"])
     def download_pdf(sid: str):
@@ -236,7 +356,10 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         zoom = max(0.25, min(4.0, float(request.args.get("zoom", 1.5))))
         png = pdf_inspector.render_page_png(sess.current_pdf, pidx, zoom=zoom)
         resp = Response(png, mimetype="image/png")
-        resp.headers["Cache-Control"] = "no-store"
+        if request.args.get("rev"):
+            resp.headers["Cache-Control"] = "public, max-age=3600, immutable"
+        else:
+            resp.headers["Cache-Control"] = "no-store"
         return resp
 
     @app.route("/api/sessions/<sid>/pages/<int:pidx>/inspect", methods=["GET"])

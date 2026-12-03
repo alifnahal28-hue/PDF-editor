@@ -4,6 +4,7 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   const state = {
+    view: "start", // 'start' | 'studio'
     sid: null,
     doc: null,
     pageIndex: 0,
@@ -11,35 +12,33 @@
     zoom: 1.0,
     fitScale: 1.0,
     tool: "select",
-    overlayFilter: "all",
-    selected: null, // { kind: 'text'|'image'|'vector'|'annot'|'widget', data: ... }
+    activeRail: "watermark",
+    showBoxes: false,
+    selected: null, // { kind, data }
     watermarks: [],
-    inpaintStrokes: [], // array of [[nx, ny], ...]
+    inpaintStrokes: [],
     pendingImageFile: null,
     dragState: null,
+    projects: [],
+    pageRevs: {}, // pageIndex -> revision string for selective thumbnail refresh
   };
 
   const el = (id) => document.getElementById(id);
+
+  function setBusy(busy) {
+    el("topProgress").classList.toggle("hidden", !busy);
+  }
 
   function showToast(msg, isError = false) {
     const t = el("toast");
     t.textContent = msg;
     t.className = "toast" + (isError ? " error" : "");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => t.classList.add("hidden"), 3200);
+    showToast._timer = setTimeout(() => t.classList.add("hidden"), 2800);
   }
 
   function setStatus(msg) {
     el("statusMessage").textContent = msg;
-  }
-
-  async function apiJson(url, opts = {}) {
-    const res = await fetch(url, opts);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-    return data;
   }
 
   function escapeHtml(s) {
@@ -50,115 +49,313 @@
       .replace(/"/g, "&quot;");
   }
 
-  // --- Tabs & Tool Switching ---
-  document.querySelectorAll("[data-left-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-left-tab]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const target = btn.dataset.leftTab;
-      el("leftTabPages").classList.toggle("active", target === "pages");
-      el("leftTabElements").classList.toggle("active", target === "elements");
-    });
-  });
-
-  document.querySelectorAll("[data-right-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => switchRightTab(btn.dataset.rightTab));
-  });
-
-  function switchRightTab(name) {
-    document.querySelectorAll("[data-right-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.rightTab === name);
-    });
-    el("rightTabWatermarks").classList.toggle("active", name === "watermarks");
-    el("rightTabInspector").classList.toggle("active", name === "inspector");
-    el("rightTabPower").classList.toggle("active", name === "power");
+  function formatBytes(bytes) {
+    if (!bytes) return "0 KB";
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
+
+  function formatRelativeTime(ts) {
+    if (!ts) return "Just now";
+    const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    if (diff < 60) return "Just now";
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return new Date(ts * 1000).toLocaleDateString();
+  }
+
+  async function apiJson(url, opts = {}) {
+    setBusy(true);
+    try {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+      return data;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // =========================================================
+  // VIEW SWITCHING & CAPCUT START MENU (RECENT PROJECTS)
+  // =========================================================
+  function showStartScreen() {
+    state.view = "start";
+    el("studioScreen").classList.add("hidden");
+    el("startScreen").classList.remove("hidden");
+    loadProjects();
+  }
+
+  function showStudioScreen() {
+    state.view = "studio";
+    el("startScreen").classList.add("hidden");
+    el("studioScreen").classList.remove("hidden");
+  }
+
+  async function loadProjects() {
+    try {
+      const data = await apiJson("/api/projects");
+      state.projects = data.projects || [];
+      renderProjectsGrid();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  }
+
+  function renderProjectsGrid() {
+    const grid = el("recentProjectsGrid");
+    const q = (el("recentSearchInput").value || "").trim().toLowerCase();
+    const list = state.projects.filter((p) => !q || (p.filename || "").toLowerCase().includes(q));
+    el("recentCountBadge").textContent = String(list.length);
+    grid.innerHTML = "";
+
+    if (!list.length) {
+      grid.innerHTML = `
+        <div class="empty-projects">
+          ${state.projects.length ? "No matching projects found." : "No recent PDF projects yet. Upload a PDF above or try a sample demo!"}
+        </div>
+      `;
+      return;
+    }
+
+    list.forEach((p) => {
+      const card = document.createElement("div");
+      card.className = "project-card";
+      card.innerHTML = `
+        <div class="project-thumb-wrap">
+          <img src="${escapeHtml(p.thumb_url)}" alt="${escapeHtml(p.filename)}" loading="lazy" />
+          <span class="project-hover-pill">Open</span>
+        </div>
+        <div class="project-body">
+          <div class="project-title-row">
+            <span class="project-name" title="${escapeHtml(p.filename)}">${escapeHtml(p.filename)}</span>
+            <div class="project-card-actions">
+              <button class="tiny-btn" data-proj-act="rename" title="Rename">Ren</button>
+              <button class="tiny-btn" data-proj-act="delete" title="Delete">Del</button>
+            </div>
+          </div>
+          <div class="project-meta">
+            <span>${p.page_count} pg${p.page_count !== 1 ? "s" : ""} · ${formatBytes(p.file_size)}</span>
+            <span>${formatRelativeTime(p.updated_ts)}</span>
+          </div>
+          <div class="project-action-tag">${escapeHtml(p.last_action || "Saved")}</div>
+        </div>
+      `;
+
+      card.addEventListener("click", async (ev) => {
+        const actBtn = ev.target.closest("[data-proj-act]");
+        if (actBtn) {
+          ev.stopPropagation();
+          const act = actBtn.dataset.projAct;
+          if (act === "rename") {
+            const next = prompt("Rename PDF project:", p.filename);
+            if (!next || next === p.filename) return;
+            await apiJson(`/api/projects/${p.project_id}/rename`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ filename: next }),
+            });
+            await loadProjects();
+            showToast("Renamed project");
+          } else if (act === "delete") {
+            await apiJson(`/api/projects/${p.project_id}`, { method: "DELETE" });
+            await loadProjects();
+            showToast("Removed from recent projects");
+          }
+          return;
+        }
+        await openExistingProject(p.project_id);
+      });
+
+      grid.appendChild(card);
+    });
+  }
+
+  async function openExistingProject(pid) {
+    try {
+      const doc = await apiJson(`/api/projects/${pid}/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page_index: 0 }),
+      });
+      await enterStudioWithDoc(doc, false);
+      scanWatermarks().catch(() => {});
+      showToast(`Opened ${doc.filename}`);
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  }
+
+  el("recentSearchInput").addEventListener("input", renderProjectsGrid);
+  el("btnBackHome").onclick = () => showStartScreen();
+
+  // Start screen actions
+  el("btnStartUploadSide").onclick = () => el("openPdfInput").click();
+  el("btnHeroUpload").onclick = () => el("openPdfInput").click();
+  el("btnTopUpload").onclick = () => el("openPdfInput").click();
+  el("startDropCard").querySelector(".drop-orbit").onclick = () => el("openPdfInput").click();
+
+  el("btnStartBlankSide").onclick = () => createBlankProject();
+  el("btnHeroBlank").onclick = () => createBlankProject();
+  el("btnStartDemoVector").onclick = () => loadDemo("vector");
+  el("btnHeroDemo").onclick = () => loadDemo("vector");
+  el("btnStartDemoScanned").onclick = () => loadDemo("scanned");
+
+  // Drag & drop directly onto hero card or anywhere
+  const heroCard = el("startDropCard");
+  heroCard.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    heroCard.classList.add("drag-over");
+  });
+  heroCard.addEventListener("dragleave", () => heroCard.classList.remove("drag-over"));
+  heroCard.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    heroCard.classList.remove("drag-over");
+    const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (f && f.name.toLowerCase().endsWith(".pdf")) uploadPdfFile(f);
+  });
+
+  // =========================================================
+  // ICON RAIL & DRAWER NAVIGATION
+  // =========================================================
+  function activateRail(name, toggleCollapse = false) {
+    const grid = el("studioMainGrid");
+    if (toggleCollapse && state.activeRail === name) {
+      grid.classList.toggle("drawer-collapsed");
+      setTimeout(refitCanvas, 40);
+      return;
+    }
+    grid.classList.remove("drawer-collapsed");
+    state.activeRail = name;
+    document.querySelectorAll("#iconRail .rail-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.rail === name);
+    });
+    document.querySelectorAll("#toolDrawer .drawer-pane").forEach((p) => {
+      p.classList.toggle("active", p.dataset.drawer === name);
+    });
+    setTimeout(refitCanvas, 40);
+  }
+
+  document.querySelectorAll("#iconRail .rail-btn").forEach((btn) => {
+    btn.addEventListener("click", () => activateRail(btn.dataset.rail, true));
+  });
 
   function setTool(tool) {
     state.tool = tool;
-    document.querySelectorAll("#toolModes .tool-btn").forEach((b) => {
+    document.querySelectorAll(".tool-tile").forEach((b) => {
       b.classList.toggle("active", b.dataset.tool === tool);
     });
-    const svg = el("overlaySvg");
-    svg.style.cursor = tool === "select" ? "default" : "crosshair";
+    el("overlaySvg").style.cursor = tool === "select" ? "default" : "crosshair";
     if (tool === "add_image" && !state.pendingImageFile) {
       el("addImageInput").click();
     }
-    setStatus(`Tool: ${tool.replace("_", " ")}`);
+    setStatus(
+      tool === "select"
+        ? "Select any element to edit · Double-click text to type"
+        : `Active tool: ${tool.replace("_", " ")} (drag or click on page)`
+    );
   }
 
-  document.querySelectorAll("#toolModes .tool-btn").forEach((btn) => {
+  document.querySelectorAll(".tool-tile").forEach((btn) => {
     btn.addEventListener("click", () => setTool(btn.dataset.tool));
   });
-
-  document.querySelectorAll("#overlayFilters .pill").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.overlayFilter = btn.dataset.overlay;
-      document.querySelectorAll("#overlayFilters .pill").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      renderOverlay();
-    });
+  document.querySelectorAll("[data-tool-trigger]").forEach((btn) => {
+    btn.addEventListener("click", () => setTool(btn.dataset.toolTrigger));
   });
 
-  // --- Session Loading & Sync ---
-  async function loadSessionData(docData, keepPage = true) {
-    state.sid = docData.session_id;
-    state.doc = docData;
-    if (!keepPage || state.pageIndex >= docData.page_count) {
-      state.pageIndex = Math.max(0, Math.min(state.pageIndex, docData.page_count - 1));
+  el("btnModeAddText").onclick = () => {
+    setTool("add_text");
+    showToast("Click anywhere on the page to place text");
+  };
+
+  el("btnAddImageTool").onclick = () => el("addImageInput").click();
+
+  el("btnToggleBoxes").onclick = () => {
+    state.showBoxes = !state.showBoxes;
+    el("btnToggleBoxes").classList.toggle("active", state.showBoxes);
+    el("overlaySvg").classList.toggle("show-boxes", state.showBoxes);
+  };
+
+  // =========================================================
+  // SESSION LOADING, SINGLE-ROUNDTRIP SYNC & FAST RENDERING
+  // =========================================================
+  async function enterStudioWithDoc(docPayload, keepPage = true, refreshAllThumbs = true) {
+    showStudioScreen();
+    state.sid = docPayload.session_id;
+    state.doc = docPayload;
+    if (!keepPage || state.pageIndex >= docPayload.page_count) {
+      state.pageIndex = Math.max(0, Math.min(state.pageIndex, docPayload.page_count - 1));
     }
     if (!keepPage) state.pageIndex = 0;
 
-    el("emptyDropzone").classList.add("hidden");
-    el("pageStage").classList.remove("hidden");
-    el("btnExportPdf").disabled = false;
-    el("btnUndo").disabled = !docData.can_undo;
-    el("btnRedo").disabled = !docData.can_redo;
-    el("docSubtitle").textContent = `${docData.filename} (${docData.page_count} pg${docData.page_count !== 1 ? "s" : ""})`;
+    if (refreshAllThumbs) {
+      for (let i = 0; i < docPayload.page_count; i++) {
+        state.pageRevs[i] = docPayload.revision || String(Date.now());
+      }
+    } else {
+      state.pageRevs[state.pageIndex] = docPayload.revision || String(Date.now());
+    }
 
-    // Populate metadata fields
-    const meta = docData.metadata || {};
+    el("docTitleText").textContent = docPayload.filename;
+    el("btnUndo").disabled = !docPayload.can_undo;
+    el("btnRedo").disabled = !docPayload.can_redo;
+    el("pageCounterLabel").textContent = `Page ${state.pageIndex + 1} / ${docPayload.page_count}`;
+
+    const meta = docPayload.metadata || {};
     el("metaTitle").value = meta.title || "";
     el("metaAuthor").value = meta.author || "";
     el("metaSubject").value = meta.subject || "";
     el("metaKeywords").value = meta.keywords || "";
 
-    renderThumbnails();
-    await loadCurrentPage();
+    if (docPayload.page_data && docPayload.page_data.page_index === state.pageIndex) {
+      applyLoadedPageData(docPayload.page_data);
+    } else {
+      await fetchAndApplyPage(state.pageIndex);
+    }
+    renderTimeline(refreshAllThumbs);
   }
 
-  async function applyMutatingEndpoint(url, bodyObj, statusLabel) {
-    if (!state.sid) return;
-    setStatus(statusLabel || "Applying edit...");
-    const resp = await apiJson(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(bodyObj),
-    });
-    state.selected = null;
-    await loadSessionData(resp.doc, true);
-    showToast(statusLabel || "Updated");
-    setStatus("Ready");
-    return resp;
-  }
-
-  async function loadCurrentPage() {
-    if (!state.sid) return;
-    const pidx = state.pageIndex;
-    const pdata = await apiJson(`/api/sessions/${state.sid}/pages/${pidx}/inspect`);
+  function applyLoadedPageData(pdata) {
     state.pageData = pdata;
     state.selected = null;
+    el("btnClearSelection").classList.add("hidden");
+    el("pageCounterLabel").textContent = `Page ${state.pageIndex + 1} / ${state.doc.page_count}`;
 
-    // Fit width calculation
-    const scrollW = Math.max(320, el("canvasScroll").clientWidth - 64);
+    const scrollW = Math.max(280, el("canvasScroll").clientWidth - 48);
     state.fitScale = scrollW / Math.max(100, pdata.width);
 
     updateStageDimensions();
     renderPageImage();
     renderOverlay();
     renderElementsTree();
+    renderMediaList();
     renderInspector();
-    highlightActiveThumb();
+    highlightActiveTimelineCard();
+  }
+
+  async function fetchAndApplyPage(pidx) {
+    if (!state.sid) return;
+    const pdata = await apiJson(`/api/sessions/${state.sid}/pages/${pidx}/inspect`);
+    applyLoadedPageData(pdata);
+  }
+
+  async function applyMutatingEndpoint(url, bodyObj, statusLabel, refreshAllThumbs = false) {
+    if (!state.sid) return;
+    setStatus(statusLabel || "Applying edit...");
+    const payload = { ...bodyObj, active_page: state.pageIndex };
+    const resp = await apiJson(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const merged = { ...resp.doc, page_data: resp.page_data };
+    const countChanged = !state.doc || state.doc.page_count !== merged.page_count;
+    await enterStudioWithDoc(merged, true, refreshAllThumbs || countChanged);
+    showToast(statusLabel || "Saved");
+    setStatus("Select any element to edit · Double-click text to type");
+    return resp;
   }
 
   function effectiveScale() {
@@ -174,40 +371,63 @@
     el("zoomLabel").textContent = `${Math.round(state.zoom * 100)}%`;
   }
 
-  function renderPageImage() {
-    if (!state.sid || !state.pageData) return;
-    const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-    const renderZoom = Math.max(1.2, Math.min(3.5, effectiveScale() * dpr));
-    const bust = Date.now();
-    el("pageImage").src = `/api/sessions/${state.sid}/pages/${state.pageIndex}/render?zoom=${renderZoom.toFixed(2)}&t=${bust}`;
+  function refitCanvas() {
+    if (!state.pageData || state.view !== "studio") return;
+    const scrollW = Math.max(260, el("canvasScroll").clientWidth - 48);
+    state.fitScale = scrollW / Math.max(100, state.pageData.width);
+    updateStageDimensions();
   }
 
-  function highlightActiveThumb() {
-    document.querySelectorAll(".thumb-card").forEach((c) => {
+  function renderPageImage() {
+    if (!state.sid || !state.pageData) return;
+    const dpr = Math.min(2.0, window.devicePixelRatio || 1);
+    const renderZoom = Math.max(1.2, Math.min(3.0, effectiveScale() * dpr));
+    const rev = encodeURIComponent(state.doc.revision || Date.now());
+    el("pageImage").src = `/api/sessions/${state.sid}/pages/${state.pageIndex}/render?zoom=${renderZoom.toFixed(2)}&rev=${rev}`;
+  }
+
+  // =========================================================
+  // BOTTOM CAPCUT TIMELINE STRIP
+  // =========================================================
+  function highlightActiveTimelineCard() {
+    document.querySelectorAll(".tl-page-card").forEach((c) => {
       c.classList.toggle("active", Number(c.dataset.pidx) === state.pageIndex);
     });
   }
 
-  function renderThumbnails() {
+  function renderTimeline(rebuildAll = true) {
     const wrap = el("pageThumbs");
-    wrap.innerHTML = "";
     if (!state.doc) return;
-    const bust = Date.now();
-    state.doc.pages.forEach((p, idx) => {
+
+    if (!rebuildAll && wrap.children.length === state.doc.page_count) {
+      // Fast update: only refresh the active page thumbnail img
+      const activeCard = wrap.children[state.pageIndex];
+      if (activeCard) {
+        const img = activeCard.querySelector("img");
+        const rev = encodeURIComponent(state.pageRevs[state.pageIndex] || state.doc.revision);
+        if (img) img.src = `/api/sessions/${state.sid}/pages/${state.pageIndex}/render?zoom=0.28&rev=${rev}`;
+      }
+      highlightActiveTimelineCard();
+      return;
+    }
+
+    wrap.innerHTML = "";
+    state.doc.pages.forEach((_, idx) => {
+      const rev = encodeURIComponent(state.pageRevs[idx] || state.doc.revision || Date.now());
       const card = document.createElement("div");
-      card.className = "thumb-card" + (idx === state.pageIndex ? " active" : "");
+      card.className = "tl-page-card" + (idx === state.pageIndex ? " active" : "");
       card.dataset.pidx = String(idx);
       card.innerHTML = `
-        <div class="thumb-img-wrap">
-          <img src="/api/sessions/${state.sid}/pages/${idx}/render?zoom=0.35&t=${bust}" alt="Page ${idx + 1}" />
+        <div class="tl-thumb-img">
+          <img src="/api/sessions/${state.sid}/pages/${idx}/render?zoom=0.28&rev=${rev}" alt="Page ${idx + 1}" loading="lazy" />
         </div>
-        <div class="thumb-footer">
-          <span>Page ${idx + 1}</span>
-          <div class="thumb-btns">
-            <button class="tiny-btn" data-act="rot" title="Rotate 90">R</button>
-            <button class="tiny-btn" data-act="up" title="Move Up">U</button>
-            <button class="tiny-btn" data-act="dn" title="Move Down">D</button>
+        <div class="tl-info">
+          <div class="tl-pg-num">Page ${idx + 1}</div>
+          <div class="tl-mini-btns">
+            <button class="tiny-btn" data-act="rot" title="Rotate 90°">Rot</button>
             <button class="tiny-btn" data-act="dup" title="Duplicate">+</button>
+            <button class="tiny-btn" data-act="left" title="Move Left">&lt;</button>
+            <button class="tiny-btn" data-act="right" title="Move Right">&gt;</button>
             <button class="tiny-btn" data-act="del" title="Delete Page">x</button>
           </div>
         </div>
@@ -216,41 +436,45 @@
         const actBtn = ev.target.closest("[data-act]");
         if (actBtn) {
           ev.stopPropagation();
-          handlePageThumbAction(idx, actBtn.dataset.act);
+          handlePageAction(idx, actBtn.dataset.act);
           return;
         }
-        state.pageIndex = idx;
-        loadCurrentPage();
+        if (state.pageIndex !== idx) {
+          state.pageIndex = idx;
+          fetchAndApplyPage(idx);
+        }
       });
       wrap.appendChild(card);
     });
   }
 
-  async function handlePageThumbAction(idx, act) {
+  async function handlePageAction(idx, act) {
     try {
       if (act === "rot") {
-        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/rotate`, { page_index: idx, delta_deg: 90 }, "Rotated page");
+        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/rotate`, { page_index: idx, delta_deg: 90 }, "Rotated page", true);
       } else if (act === "dup") {
-        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/duplicate`, { page_index: idx }, "Duplicated page");
+        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/duplicate`, { page_index: idx }, "Duplicated page", true);
       } else if (act === "del") {
-        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/delete`, { page_index: idx }, "Deleted page");
-      } else if (act === "up" && idx > 0) {
+        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/delete`, { page_index: idx }, "Deleted page", true);
+      } else if (act === "left" && idx > 0) {
         const order = state.doc.pages.map((_, i) => i);
         [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]];
         state.pageIndex = idx - 1;
-        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/reorder`, { order }, "Reordered pages");
-      } else if (act === "dn" && idx < state.doc.page_count - 1) {
+        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/reorder`, { order }, "Moved page", true);
+      } else if (act === "right" && idx < state.doc.page_count - 1) {
         const order = state.doc.pages.map((_, i) => i);
         [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]];
         state.pageIndex = idx + 1;
-        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/reorder`, { order }, "Reordered pages");
+        await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/reorder`, { order }, "Moved page", true);
       }
     } catch (e) {
       showToast(e.message, true);
     }
   }
 
-  // --- SVG Overlay Rendering & Interactive Selection/Dragging ---
+  // =========================================================
+  // SVG OVERLAY, DRAG, RESIZE & 60FPS DRAWING
+  // =========================================================
   function svgEl(tag, attrs = {}) {
     const node = document.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -262,99 +486,54 @@
   function renderOverlay() {
     const svg = el("overlaySvg");
     svg.innerHTML = "";
+    svg.classList.toggle("show-boxes", state.showBoxes);
     if (!state.pageData) return;
 
     const { width, height, text_spans, images, drawings, annotations, widgets } = state.pageData;
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
 
-    const f = state.overlayFilter;
-    const addBox = (kind, item, bbox, label) => {
+    const addBox = (kind, item, bbox) => {
       if (!bbox) return;
       const [x0, y0, x1, y1] = bbox;
-      const w = Math.max(2, x1 - x0);
-      const h = Math.max(2, y1 - y0);
-      const isSel = state.selected && state.selected.kind === kind && state.selected.data.id === item.id;
       const rect = svgEl("rect", {
         x: x0,
         y: y0,
-        width: w,
-        height: h,
-        class: `el-box type-${kind}` + (isSel ? " selected" : ""),
+        width: Math.max(2, x1 - x0),
+        height: Math.max(2, y1 - y0),
+        class: `el-box type-${kind}`,
         "data-kind": kind,
         "data-id": item.id,
       });
       rect.addEventListener("mousedown", (ev) => onElementMouseDown(ev, kind, item, bbox));
       rect.addEventListener("dblclick", (ev) => onElementDblClick(ev, kind, item));
-      const title = svgEl("title");
-      title.textContent = label;
-      rect.appendChild(title);
       svg.appendChild(rect);
     };
 
-    if (f === "all" || f === "vector") {
-      drawings.forEach((d) => addBox("vector", d, d.bbox, `Vector (${d.type})`));
-    }
-    if (f === "all" || f === "image") {
-      images.forEach((im) => addBox("image", im, im.bbox, `Image ${im.width}x${im.height} (xref ${im.xref})`));
-    }
-    if (f === "all" || f === "text") {
-      text_spans.forEach((sp) => addBox("text", sp, sp.bbox, sp.text));
-    }
-    if (f === "all" || f === "annot") {
-      annotations.forEach((an) => addBox("annot", an, an.bbox, `${an.type_name}: ${an.content || ""}`));
-      widgets.forEach((w) => addBox("widget", w, w.bbox, `Form Field: ${w.field_name}`));
-    }
+    // Vectors bottom-most, then images, annotations/widgets, and text on top for easy clicking
+    drawings.forEach((d) => addBox("vector", d, d.bbox));
+    images.forEach((im) => addBox("image", im, im.bbox));
+    annotations.forEach((an) => addBox("annot", an, an.bbox));
+    widgets.forEach((w) => addBox("widget", w, w.bbox));
+    text_spans.forEach((sp) => addBox("text", sp, sp.bbox));
 
-    // Selected element resize handles
-    if (state.selected && state.selected.data.bbox) {
-      const [x0, y0, x1, y1] = state.selected.data.bbox;
-      const corners = [
-        ["nw", x0, y0],
-        ["ne", x1, y0],
-        ["sw", x0, y1],
-        ["se", x1, y1],
-      ];
-      corners.forEach(([corner, cx, cy]) => {
-        const hSize = Math.max(5, 6 / effectiveScale());
-        const handle = svgEl("rect", {
-          x: cx - hSize / 2,
-          y: cy - hSize / 2,
-          width: hSize,
-          height: hSize,
-          class: "resize-handle",
-          style: `cursor:${corner}-resize`,
-        });
-        handle.addEventListener("mousedown", (ev) => onResizeMouseDown(ev, corner, state.selected));
-        svg.appendChild(handle);
-      });
-    }
+    // Render any existing inpaint brush strokes
+    state.inpaintStrokes.forEach((stroke) => {
+      if (!stroke.length) return;
+      const pts = stroke.map((p) => `${(p[0] * width).toFixed(1)},${(p[1] * height).toFixed(1)}`).join(" ");
+      svg.appendChild(
+        svgEl("polyline", {
+          points: pts,
+          fill: "none",
+          stroke: "rgba(255, 77, 90, 0.55)",
+          "stroke-width": Math.max(8, Math.min(width, height) * 0.045),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "pointer-events": "none",
+        })
+      );
+    });
 
-    // Render active inpaint brush strokes
-    if (state.inpaintStrokes.length > 0) {
-      state.inpaintStrokes.forEach((stroke) => {
-        if (!stroke.length) return;
-        const pts = stroke.map((p) => `${(p[0] * width).toFixed(1)},${(p[1] * height).toFixed(1)}`).join(" ");
-        svg.appendChild(
-          svgEl("polyline", {
-            points: pts,
-            fill: "none",
-            stroke: "rgba(239, 68, 68, 0.55)",
-            "stroke-width": Math.max(8, Math.min(width, height) * 0.045),
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-            "pointer-events": "none",
-          })
-        );
-      });
-    }
-  }
-
-  function clientToPdfPoint(ev) {
-    const svg = el("overlaySvg");
-    const r = svg.getBoundingClientRect();
-    const x = ((ev.clientX - r.left) / Math.max(1, r.width)) * state.pageData.width;
-    const y = ((ev.clientY - r.top) / Math.max(1, r.height)) * state.pageData.height;
-    return [Math.max(0, Math.min(state.pageData.width, x)), Math.max(0, Math.min(state.pageData.height, y))];
+    syncSelectionOverlay();
   }
 
   function syncSelectionOverlay() {
@@ -391,23 +570,37 @@
     }
   }
 
+  function clientToPdfPoint(ev) {
+    const svg = el("overlaySvg");
+    const r = svg.getBoundingClientRect();
+    const x = ((ev.clientX - r.left) / Math.max(1, r.width)) * state.pageData.width;
+    const y = ((ev.clientY - r.top) / Math.max(1, r.height)) * state.pageData.height;
+    return [Math.max(0, Math.min(state.pageData.width, x)), Math.max(0, Math.min(state.pageData.height, y))];
+  }
+
   function selectElement(kind, item) {
-    const alreadySelected =
-      state.selected && state.selected.kind === kind && state.selected.data.id === item.id;
+    const already = state.selected && state.selected.kind === kind && state.selected.data.id === item.id;
     state.selected = { kind, data: item };
     syncSelectionOverlay();
-    if (!alreadySelected) {
+    el("btnClearSelection").classList.remove("hidden");
+    if (!already) {
       renderElementsTree();
       renderInspector();
-      switchRightTab("inspector");
     }
   }
+
+  el("btnClearSelection").onclick = () => {
+    state.selected = null;
+    el("btnClearSelection").classList.add("hidden");
+    syncSelectionOverlay();
+    renderElementsTree();
+    renderInspector();
+  };
 
   function onElementMouseDown(ev, kind, item, bbox) {
     if (state.tool !== "select") return;
     ev.stopPropagation();
     selectElement(kind, item);
-
     const [sx, sy] = clientToPdfPoint(ev);
     state.dragState = {
       mode: "move",
@@ -492,7 +685,6 @@
     el("btnInlineCancel").onclick = () => box.classList.add("hidden");
   }
 
-  // Canvas background mousedown for Drawing, Add Text, Add Image, Inpaint, Crop, Redact
   el("overlaySvg").addEventListener("mousedown", async (ev) => {
     if (!state.pageData) return;
     const [px, py] = clientToPdfPoint(ev);
@@ -500,7 +692,8 @@
     if (state.tool === "select") {
       if (ev.target === el("overlaySvg")) {
         state.selected = null;
-        renderOverlay();
+        el("btnClearSelection").classList.add("hidden");
+        syncSelectionOverlay();
         renderElementsTree();
         renderInspector();
       }
@@ -518,8 +711,8 @@
             x: px,
             y: py,
             text: txt,
-            fontsize: 14,
-            color: el("drawStrokeColor").value || "#000000",
+            fontsize: Number(el("defaultTextSize").value || 14),
+            color: el("defaultTextColor").value || "#111827",
           },
           "Added text"
         );
@@ -536,25 +729,33 @@
       const stroke = [[px / w, py / h]];
       state.inpaintStrokes.push(stroke);
       el("btnApplyInpaintMask").disabled = false;
-      state.dragState = { mode: "inpaint", stroke };
-      renderOverlay();
+      const preview = svgEl("polyline", {
+        points: `${px.toFixed(1)},${py.toFixed(1)}`,
+        fill: "none",
+        stroke: "rgba(255, 77, 90, 0.55)",
+        "stroke-width": Math.max(8, Math.min(w, h) * 0.045),
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "pointer-events": "none",
+      });
+      el("overlaySvg").appendChild(preview);
+      state.dragState = { mode: "inpaint", stroke, preview, ptsStr: `${px.toFixed(1)},${py.toFixed(1)}` };
       return;
     }
 
     if (state.tool === "ink") {
       const pts = [[px, py]];
       const preview = svgEl("polyline", {
-        points: `${px},${py}`,
+        points: `${px.toFixed(1)},${py.toFixed(1)}`,
         fill: "none",
         stroke: el("drawStrokeColor").value,
         "stroke-width": el("drawStrokeWidth").value || 2,
       });
       el("overlaySvg").appendChild(preview);
-      state.dragState = { mode: "ink", points: pts, preview };
+      state.dragState = { mode: "ink", points: pts, preview, ptsStr: `${px.toFixed(1)},${py.toFixed(1)}` };
       return;
     }
 
-    // Drag rectangle/line tools: add_image, rect, circle, arrow, highlight, redact, crop
     const preview = svgEl(state.tool === "arrow" ? "line" : "rect", {
       x: px,
       y: py,
@@ -564,9 +765,9 @@
       y1: py,
       x2: px,
       y2: py,
-      fill: state.tool === "redact" ? "rgba(0,0,0,0.65)" : state.tool === "highlight" ? "rgba(253,224,71,0.45)" : "rgba(59,130,246,0.18)",
-      stroke: state.tool === "crop" ? "#10b981" : el("drawStrokeColor").value,
-      "stroke-width": 1.5,
+      fill: state.tool === "redact" ? "rgba(0,0,0,0.65)" : state.tool === "highlight" ? "rgba(253,224,71,0.45)" : "rgba(0,210,255,0.16)",
+      stroke: state.tool === "crop" ? "#00f0c8" : el("drawStrokeColor").value,
+      "stroke-width": 1.6,
       "stroke-dasharray": state.tool === "crop" ? "5 3" : "none",
     });
     el("overlaySvg").appendChild(preview);
@@ -574,9 +775,9 @@
   });
 
   window.addEventListener("mousemove", (ev) => {
-    if (!state.pageData) return;
+    if (!state.pageData || state.view !== "studio") return;
     const [px, py] = clientToPdfPoint(ev);
-    el("statusCoords").textContent = `X: ${px.toFixed(1)} pt, Y: ${py.toFixed(1)} pt`;
+    el("statusCoords").textContent = `${px.toFixed(0)}, ${py.toFixed(0)} pt`;
 
     const d = state.dragState;
     if (!d) return;
@@ -605,10 +806,12 @@
       }
     } else if (d.mode === "inpaint") {
       d.stroke.push([px / state.pageData.width, py / state.pageData.height]);
-      renderOverlay();
+      d.ptsStr += ` ${px.toFixed(1)},${py.toFixed(1)}`;
+      d.preview.setAttribute("points", d.ptsStr);
     } else if (d.mode === "ink") {
       d.points.push([px, py]);
-      d.preview.setAttribute("points", d.points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" "));
+      d.ptsStr += ` ${px.toFixed(1)},${py.toFixed(1)}`;
+      d.preview.setAttribute("points", d.ptsStr);
     } else if (d.mode === "draw") {
       d.curX = px;
       d.curY = py;
@@ -631,12 +834,7 @@
 
     try {
       if (d.mode === "move" && (Math.abs(d.curDx) > 2 || Math.abs(d.curDy) > 2)) {
-        const nb = [
-          d.origBbox[0] + d.curDx,
-          d.origBbox[1] + d.curDy,
-          d.origBbox[2] + d.curDx,
-          d.origBbox[3] + d.curDy,
-        ];
+        const nb = [d.origBbox[0] + d.curDx, d.origBbox[1] + d.curDy, d.origBbox[2] + d.curDx, d.origBbox[3] + d.curDy];
         await commitElementGeometryChange(d.kind, d.item, d.origBbox, nb);
       } else if (d.mode === "resize") {
         await commitElementGeometryChange(d.kind, d.item, d.origBbox, d.newBbox);
@@ -653,12 +851,7 @@
           "Added ink stroke"
         );
       } else if (d.mode === "draw") {
-        const bbox = [
-          Math.min(d.startX, d.curX),
-          Math.min(d.startY, d.curY),
-          Math.max(d.startX, d.curX),
-          Math.max(d.startY, d.curY),
-        ];
+        const bbox = [Math.min(d.startX, d.curX), Math.min(d.startY, d.curY), Math.max(d.startX, d.curX), Math.max(d.startY, d.curY)];
         const w = bbox[2] - bbox[0];
         const h = bbox[3] - bbox[1];
         if (d.tool === "arrow" && Math.hypot(d.curX - d.startX, d.curY - d.startY) > 6) {
@@ -688,17 +881,9 @@
           setTool("select");
         } else if (w > 6 && h > 6) {
           if (d.tool === "redact") {
-            await applyMutatingEndpoint(
-              `/api/sessions/${state.sid}/redact`,
-              { page_index: state.pageIndex, bbox, fill_color: "#000000" },
-              "Applied redaction"
-            );
+            await applyMutatingEndpoint(`/api/sessions/${state.sid}/redact`, { page_index: state.pageIndex, bbox, fill_color: "#000000" }, "Applied redaction");
           } else if (d.tool === "crop") {
-            await applyMutatingEndpoint(
-              `/api/sessions/${state.sid}/pages/crop`,
-              { page_index: state.pageIndex, bbox },
-              "Cropped page"
-            );
+            await applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/crop`, { page_index: state.pageIndex, bbox }, "Cropped page");
             setTool("select");
           } else {
             const noFill = el("drawNoFill").checked;
@@ -748,24 +933,14 @@
     } else if (kind === "image") {
       await applyMutatingEndpoint(
         `/api/sessions/${state.sid}/images/transform`,
-        {
-          page_index: state.pageIndex,
-          xref: item.xref,
-          old_bbox: oldBbox,
-          new_bbox: newBbox,
-        },
-        "Moved/Resized image"
+        { page_index: state.pageIndex, xref: item.xref, old_bbox: oldBbox, new_bbox: newBbox },
+        "Updated image"
       );
     } else if (kind === "vector") {
       await applyMutatingEndpoint(
         `/api/sessions/${state.sid}/vectors/edit`,
-        {
-          page_index: state.pageIndex,
-          drawing_index: item.index,
-          old_bbox: oldBbox,
-          new_bbox: newBbox,
-        },
-        "Moved/Resized vector"
+        { page_index: state.pageIndex, drawing_index: item.index, old_bbox: oldBbox, new_bbox: newBbox },
+        "Updated shape"
       );
     } else if (kind === "annot") {
       await applyMutatingEndpoint(
@@ -785,22 +960,46 @@
     fd.append("x1", String(bbox[2]));
     fd.append("y1", String(bbox[3]));
     const resp = await apiJson(`/api/sessions/${state.sid}/images/add`, { method: "POST", body: fd });
-    await loadSessionData(resp.doc, true);
+    await enterStudioWithDoc({ ...resp.doc, page_data: resp.page_data }, true, false);
     showToast("Inserted image");
   }
 
-  // --- Left Elements & Layers Tree ---
+  // =========================================================
+  // MEDIA LIST & ELEMENTS TREE
+  // =========================================================
+  function renderMediaList() {
+    const wrap = el("mediaList");
+    wrap.innerHTML = "";
+    if (!state.pageData) return;
+    const imgs = state.pageData.images || [];
+    if (!imgs.length) {
+      wrap.innerHTML = `<div class="cap-hint">No images on this page yet.</div>`;
+      return;
+    }
+    imgs.forEach((im) => {
+      const row = document.createElement("div");
+      row.className = "wm-item";
+      row.innerHTML = `
+        <img src="/api/sessions/${state.sid}/images/${im.xref}" style="width:42px;height:42px;object-fit:contain;border-radius:4px;background:#0b0c10;" />
+        <div style="flex:1;min-width:0;">
+          <div class="wm-item-title">Image ${im.width}x${im.height}</div>
+          <div class="wm-item-detail">xref ${im.xref} · Click to edit</div>
+        </div>
+      `;
+      row.onclick = () => selectElement("image", im);
+      wrap.appendChild(row);
+    });
+  }
+
   el("elementFilterInput").addEventListener("input", renderElementsTree);
 
   function renderElementsTree() {
     const wrap = el("elementsTree");
     wrap.innerHTML = "";
     if (!state.pageData) return;
-
     const q = (el("elementFilterInput").value || "").trim().toLowerCase();
     const { ocgs, xobjects, text_spans, images, drawings, annotations, widgets } = state.pageData;
 
-    // 1. OCG Layers
     if (ocgs && ocgs.length) {
       const grp = document.createElement("div");
       grp.className = "el-group";
@@ -811,103 +1010,100 @@
         row.className = "el-item";
         row.innerHTML = `
           <span class="el-label">${escapeHtml(o.name)}</span>
-          <button class="tiny-btn" data-ocg-toggle="${o.xref}">${o.on ? "Hide" : "Show"}</button>
-          <button class="tiny-btn" data-ocg-strip="${o.xref}" title="Permanently delete layer">Del</button>
+          <button class="tiny-btn" data-t="1">${o.on ? "Hide" : "Show"}</button>
+          <button class="tiny-btn" data-d="1">Del</button>
         `;
-        row.querySelector("[data-ocg-toggle]").onclick = async (ev) => {
+        row.querySelector("[data-t]").onclick = (ev) => {
           ev.stopPropagation();
-          await applyMutatingEndpoint(`/api/sessions/${state.sid}/ocg/toggle`, { xref: o.xref, visible: !o.on }, "Toggled layer");
+          applyMutatingEndpoint(`/api/sessions/${state.sid}/ocg/toggle`, { xref: o.xref, visible: !o.on }, "Toggled layer", true);
         };
-        row.querySelector("[data-ocg-strip]").onclick = async (ev) => {
+        row.querySelector("[data-d]").onclick = (ev) => {
           ev.stopPropagation();
-          await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, { ocg_xrefs: [o.xref] }, `Removed layer ${o.name}`);
+          applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, { ocg_xrefs: [o.xref] }, `Removed ${o.name}`, true);
         };
         grp.appendChild(row);
       });
       wrap.appendChild(grp);
     }
 
-    // 2. Form XObjects
-    const formXobjs = (xobjects || []).filter((x) => x.subtype === "/Form");
-    if (formXobjs.length) {
+    const forms = (xobjects || []).filter((x) => x.subtype === "/Form");
+    if (forms.length) {
       const grp = document.createElement("div");
       grp.className = "el-group";
-      grp.innerHTML = `<div class="el-group-head"><span>Form XObjects</span><span>${formXobjs.length}</span></div>`;
-      formXobjs.forEach((xo) => {
+      grp.innerHTML = `<div class="el-group-head"><span>Form XObjects</span><span>${forms.length}</span></div>`;
+      forms.forEach((xo) => {
         const label = `${xo.name} ${xo.text_preview || ""}`;
         if (q && !label.toLowerCase().includes(q)) return;
         const row = document.createElement("div");
         row.className = "el-item";
-        row.innerHTML = `
-          <span class="el-label">${escapeHtml(xo.name)} ${xo.text_preview ? "(" + escapeHtml(xo.text_preview) + ")" : ""}</span>
-          <button class="tiny-btn" title="Remove XObject from all pages">Del</button>
-        `;
-        row.querySelector("button").onclick = async () => {
-          await applyMutatingEndpoint(
+        row.innerHTML = `<span class="el-label">${escapeHtml(label)}</span><button class="tiny-btn">Del</button>`;
+        row.querySelector("button").onclick = () =>
+          applyMutatingEndpoint(
             `/api/sessions/${state.sid}/watermarks/remove`,
             { xobject_objgens: [xo.objgen], xobject_names: [xo.name] },
-            `Removed XObject ${xo.name}`
+            `Removed ${xo.name}`,
+            true
           );
-        };
         grp.appendChild(row);
       });
       wrap.appendChild(grp);
     }
 
-    // Helper for selectable element groups
-    const addSelectableGroup = (title, items, kind, getLabel, getColor) => {
-      const filtered = items.filter((it) => !q || getLabel(it).toLowerCase().includes(q));
-      if (!filtered.length) return;
+    const addGroup = (title, items, kind, getLabel, getColor) => {
+      const list = items.filter((it) => !q || getLabel(it).toLowerCase().includes(q));
+      if (!list.length) return;
       const grp = document.createElement("div");
       grp.className = "el-group";
-      grp.innerHTML = `<div class="el-group-head"><span>${title}</span><span>${filtered.length}</span></div>`;
-      filtered.forEach((it) => {
+      grp.innerHTML = `<div class="el-group-head"><span>${title}</span><span>${list.length}</span></div>`;
+      list.forEach((it) => {
         const isSel = state.selected && state.selected.kind === kind && state.selected.data.id === it.id;
         const row = document.createElement("div");
         row.className = "el-item" + (isSel ? " selected" : "");
         const col = getColor ? getColor(it) : null;
-        row.innerHTML = `
-          ${col ? `<span class="swatch" style="background:${col}"></span>` : ""}
-          <span class="el-label">${escapeHtml(getLabel(it))}</span>
-        `;
+        row.innerHTML = `${col ? `<span class="swatch" style="background:${col}"></span>` : ""}<span class="el-label">${escapeHtml(getLabel(it))}</span>`;
         row.onclick = () => selectElement(kind, it);
         grp.appendChild(row);
       });
       wrap.appendChild(grp);
     };
 
-    addSelectableGroup("Text Spans", text_spans, "text", (s) => s.text, (s) => s.color);
-    addSelectableGroup("Images", images, "image", (im) => `Image ${im.width}x${im.height} (xref ${im.xref})`);
-    addSelectableGroup("Vector Graphics", drawings, "vector", (d) => `Path #${d.index} (${d.type}, ${d.item_count} ops)`, (d) => d.fill || d.color);
-    addSelectableGroup("Annotations", annotations, "annot", (a) => `${a.type_name}: ${a.content || a.title || "Note"}`, (a) => a.stroke_color || a.fill_color);
-    addSelectableGroup("Form Fields", widgets, "widget", (w) => `${w.field_name}: ${w.field_value ?? ""}`);
+    addGroup("Text", text_spans, "text", (s) => s.text, (s) => s.color);
+    addGroup("Images", images, "image", (im) => `Image ${im.width}x${im.height}`);
+    addGroup("Shapes & Vectors", drawings, "vector", (d) => `Shape #${d.index} (${d.type})`, (d) => d.fill || d.color);
+    addGroup("Annotations", annotations, "annot", (a) => `${a.type_name}: ${a.content || "Note"}`, (a) => a.stroke_color || a.fill_color);
+    addGroup("Forms", widgets, "widget", (w) => `${w.field_name}: ${w.field_value ?? ""}`);
   }
 
-  // --- Right Inspector Tab ---
+  // =========================================================
+  // RIGHT DETAILS / INSPECTOR PANEL
+  // =========================================================
   function renderInspector() {
     const panel = el("inspectorContent");
-    if (!state.pageData) {
-      panel.innerHTML = `<div class="hint">Load a PDF to inspect and edit elements.</div>`;
-      return;
-    }
+    if (!state.pageData) return;
 
     if (!state.selected) {
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Page ${state.pageIndex + 1} Quick Tools</strong>
-          <div class="hint">${state.pageData.width} x ${state.pageData.height} pt (Rot ${state.pageData.rotation}°)</div>
-          <div class="btn-row">
-            <button id="inspAddStickyNote" class="btn btn-sm">+ Sticky Note</button>
-            <button id="inspFlattenAll" class="btn btn-sm">Flatten Forms/Annots</button>
+        <div class="cap-card">
+          <div class="cap-card-title">Quick Actions</div>
+          <p class="cap-hint">Page ${state.pageIndex + 1} · ${Math.round(state.pageData.width)} × ${Math.round(state.pageData.height)} pt</p>
+          <button id="inspAutoWm" class="btn-cap-primary full-w">Auto-Remove Watermarks</button>
+          <div class="cap-btn-pair">
+            <button id="inspAddText" class="btn-cap-subtle">+ Text</button>
+            <button id="inspAddNote" class="btn-cap-subtle">+ Sticky Note</button>
           </div>
-          <div class="btn-row">
-            <button id="inspRotatePage" class="btn btn-sm">Rotate 90°</button>
-            <button id="inspExtractPage" class="btn btn-sm">Export This Page</button>
+          <div class="cap-btn-pair">
+            <button id="inspRotate" class="btn-cap-subtle">Rotate 90°</button>
+            <button id="inspFlatten" class="btn-cap-subtle">Flatten</button>
           </div>
         </div>
-        <div class="hint">Click any element on the page (or double-click text) to inspect and edit every property.</div>
+        <div class="cap-card">
+          <div class="cap-card-title">How to Edit Anything</div>
+          <p class="cap-hint">• <strong>Double-click</strong> any text to type directly.<br>• <strong>Click</strong> any image, shape, or form field to resize, recolor, or delete.<br>• Press <strong>Delete</strong> to remove a selected element.</p>
+        </div>
       `;
-      el("inspAddStickyNote").onclick = async () => {
+      el("inspAutoWm").onclick = () => el("btnQuickStripWm").click();
+      el("inspAddText").onclick = () => setTool("add_text");
+      el("inspAddNote").onclick = async () => {
         const note = prompt("Sticky note text:", "Review this section");
         if (!note) return;
         await applyMutatingEndpoint(
@@ -916,24 +1112,10 @@
           "Added sticky note"
         );
       };
-      el("inspFlattenAll").onclick = () =>
+      el("inspRotate").onclick = () =>
+        applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/rotate`, { page_index: state.pageIndex, delta_deg: 90 }, "Rotated page", true);
+      el("inspFlatten").onclick = () =>
         applyMutatingEndpoint(`/api/sessions/${state.sid}/annotations/flatten`, {}, "Flattened forms & annotations");
-      el("inspRotatePage").onclick = () =>
-        applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/rotate`, { page_index: state.pageIndex, delta_deg: 90 }, "Rotated page");
-      el("inspExtractPage").onclick = async () => {
-        const res = await fetch(`/api/sessions/${state.sid}/pages/extract`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pages: [state.pageIndex] }),
-        });
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `page_${state.pageIndex + 1}.pdf`;
-        a.click();
-        URL.revokeObjectURL(url);
-      };
       return;
     }
 
@@ -941,52 +1123,48 @@
 
     if (kind === "text") {
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Text Element</strong>
-          <div class="form-grid">
-            <label>Text Content <textarea id="edTextVal" class="input" rows="3">${escapeHtml(data.text)}</textarea></label>
-            <div class="form-grid-2">
-              <label>Font
-                <select id="edTextFont" class="input input-sm">
-                  <option value="helv">Helvetica / Arial</option>
-                  <option value="tiro">Times New Roman</option>
-                  <option value="cour">Courier Mono</option>
-                </select>
-              </label>
-              <label>Size (pt) <input id="edTextSize" type="number" step="0.5" class="input input-sm" value="${data.size}" /></label>
-            </div>
-            <div class="form-grid-2">
-              <label>Color <input id="edTextColor" type="color" value="${data.color}" /></label>
-              <label>Angle (°) <input id="edTextAngle" type="number" step="1" class="input input-sm" value="${data.angle}" /></label>
-            </div>
-            <div class="form-grid-2">
-              <label class="inline-check"><input id="edTextBold" type="checkbox" ${data.bold ? "checked" : ""} /> Bold</label>
-              <label class="inline-check"><input id="edTextItalic" type="checkbox" ${data.italic ? "checked" : ""} /> Italic</label>
-            </div>
-            <div class="form-grid-2">
-              <label>X (pt) <input id="edTextX" type="number" step="1" class="input input-sm" value="${data.bbox[0]}" /></label>
-              <label>Y (pt) <input id="edTextY" type="number" step="1" class="input input-sm" value="${data.bbox[1]}" /></label>
-            </div>
+        <div class="cap-card">
+          <div class="cap-card-title">Text Properties</div>
+          <textarea id="edTextVal" class="cap-input" rows="3">${escapeHtml(data.text)}</textarea>
+          <div class="cap-row-2">
+            <label class="cap-label">Font
+              <select id="edTextFont" class="cap-input">
+                <option value="helv">Sans (Helvetica)</option>
+                <option value="tiro">Serif (Times)</option>
+                <option value="cour">Mono (Courier)</option>
+              </select>
+            </label>
+            <label class="cap-label">Size <input id="edTextSize" type="number" step="0.5" class="cap-input" value="${data.size}" /></label>
           </div>
-          <div class="btn-row">
-            <button id="btnApplyTextEdit" class="btn btn-primary btn-sm">Apply Changes</button>
-            <button id="btnDeleteText" class="btn btn-danger btn-sm">Delete</button>
+          <div class="cap-row-2">
+            <label class="cap-label">Color <input id="edTextColor" type="color" value="${data.color}" /></label>
+            <label class="cap-label">Angle (°) <input id="edTextAngle" type="number" step="1" class="cap-input" value="${data.angle}" /></label>
+          </div>
+          <div class="cap-row-2">
+            <label class="cap-check"><input id="edTextBold" type="checkbox" ${data.bold ? "checked" : ""} /> Bold</label>
+            <label class="cap-check"><input id="edTextItalic" type="checkbox" ${data.italic ? "checked" : ""} /> Italic</label>
+          </div>
+          <div class="cap-row-2">
+            <label class="cap-label">X <input id="edTextX" type="number" class="cap-input" value="${data.bbox[0]}" /></label>
+            <label class="cap-label">Y <input id="edTextY" type="number" class="cap-input" value="${data.bbox[1]}" /></label>
+          </div>
+          <div class="cap-btn-pair">
+            <button id="btnApplyTextEdit" class="btn-cap-primary">Apply</button>
+            <button id="btnDeleteText" class="btn-cap-danger">Delete</button>
           </div>
         </div>
       `;
-      const fLower = (data.font || "").toLowerCase();
-      el("edTextFont").value = fLower.includes("times") || fLower.includes("ti") ? "tiro" : fLower.includes("cour") || fLower.includes("co") ? "cour" : "helv";
-
+      const fLow = (data.font || "").toLowerCase();
+      el("edTextFont").value = fLow.includes("times") || fLow.includes("ti") ? "tiro" : fLow.includes("cour") || fLow.includes("co") ? "cour" : "helv";
       el("btnApplyTextEdit").onclick = () => {
         const dx = Number(el("edTextX").value) - data.bbox[0];
         const dy = Number(el("edTextY").value) - data.bbox[1];
-        const newBbox = [data.bbox[0] + dx, data.bbox[1] + dy, data.bbox[2] + dx, data.bbox[3] + dy];
         applyMutatingEndpoint(
           `/api/sessions/${state.sid}/text/edit`,
           {
             page_index: state.pageIndex,
             old_bbox: data.bbox,
-            new_bbox: newBbox,
+            new_bbox: [data.bbox[0] + dx, data.bbox[1] + dy, data.bbox[2] + dx, data.bbox[3] + dy],
             new_text: el("edTextVal").value,
             font: el("edTextFont").value,
             fontsize: Number(el("edTextSize").value),
@@ -1010,35 +1188,34 @@
       const w = Math.round(data.bbox[2] - data.bbox[0]);
       const h = Math.round(data.bbox[3] - data.bbox[1]);
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Image Element (xref ${data.xref})</strong>
-          <div style="background:#0e1218;padding:6px;border-radius:6px;text-align:center;">
+        <div class="cap-card">
+          <div class="cap-card-title">Image Properties</div>
+          <div style="background:#0b0c10;padding:8px;border-radius:8px;text-align:center;">
             <img src="/api/sessions/${state.sid}/images/${data.xref}" style="max-width:100%;max-height:110px;object-fit:contain;" />
           </div>
-          <div class="hint">${data.width}x${data.height} px • ${data.colorspace} • Pages: ${(data.repeated_on_pages || []).map((p) => p + 1).join(", ")}</div>
-          <div class="form-grid-2">
-            <label>X <input id="edImgX" type="number" class="input input-sm" value="${data.bbox[0]}" /></label>
-            <label>Y <input id="edImgY" type="number" class="input input-sm" value="${data.bbox[1]}" /></label>
-            <label>Width <input id="edImgW" type="number" class="input input-sm" value="${w}" /></label>
-            <label>Height <input id="edImgH" type="number" class="input input-sm" value="${h}" /></label>
+          <div class="cap-row-2">
+            <label class="cap-label">X <input id="edImgX" type="number" class="cap-input" value="${data.bbox[0]}" /></label>
+            <label class="cap-label">Y <input id="edImgY" type="number" class="cap-input" value="${data.bbox[1]}" /></label>
+            <label class="cap-label">W <input id="edImgW" type="number" class="cap-input" value="${w}" /></label>
+            <label class="cap-label">H <input id="edImgH" type="number" class="cap-input" value="${h}" /></label>
           </div>
-          <div class="form-grid-2">
-            <label>Opacity <input id="edImgOpacity" type="number" min="0.05" max="1" step="0.05" class="input input-sm" value="1" /></label>
-            <label>Rotate (°) <input id="edImgAngle" type="number" step="15" class="input input-sm" value="0" /></label>
-            <label>Brightness <input id="edImgBright" type="number" min="0.2" max="2" step="0.1" class="input input-sm" value="1" /></label>
-            <label>Contrast <input id="edImgContrast" type="number" min="0.2" max="2" step="0.1" class="input input-sm" value="1" /></label>
+          <div class="cap-row-2">
+            <label class="cap-label">Opacity <input id="edImgOpacity" type="number" min="0.05" max="1" step="0.05" class="cap-input" value="1" /></label>
+            <label class="cap-label">Rotate (°) <input id="edImgAngle" type="number" step="15" class="cap-input" value="0" /></label>
+            <label class="cap-label">Bright <input id="edImgBright" type="number" min="0.2" max="2" step="0.1" class="cap-input" value="1" /></label>
+            <label class="cap-label">Contrast <input id="edImgContrast" type="number" min="0.2" max="2" step="0.1" class="cap-input" value="1" /></label>
           </div>
-          <div class="form-grid-2">
-            <label class="inline-check"><input id="edImgFlipH" type="checkbox" /> Flip Horiz</label>
-            <label class="inline-check"><input id="edImgGray" type="checkbox" /> Grayscale</label>
+          <div class="cap-row-2">
+            <label class="cap-check"><input id="edImgFlipH" type="checkbox" /> Flip Horiz</label>
+            <label class="cap-check"><input id="edImgGray" type="checkbox" /> Grayscale</label>
           </div>
-          <div class="btn-row">
-            <button id="btnApplyImgEdit" class="btn btn-primary btn-sm">Apply</button>
-            <button id="btnReplaceImg" class="btn btn-sm">Replace...</button>
+          <div class="cap-btn-pair">
+            <button id="btnApplyImgEdit" class="btn-cap-primary">Apply</button>
+            <button id="btnReplaceImg" class="btn-cap-subtle">Replace</button>
           </div>
-          <div class="btn-row">
-            <a class="btn btn-sm" href="/api/sessions/${state.sid}/images/${data.xref}?download=1">Extract</a>
-            <button id="btnDeleteImg" class="btn btn-danger btn-sm">Delete</button>
+          <div class="cap-btn-pair">
+            <a class="btn-cap-subtle" href="/api/sessions/${state.sid}/images/${data.xref}?download=1" style="text-decoration:none;justify-content:center;">Save Image</a>
+            <button id="btnDeleteImg" class="btn-cap-danger">Delete</button>
           </div>
         </div>
       `;
@@ -1066,39 +1243,34 @@
       };
       el("btnReplaceImg").onclick = () => el("replaceImageInput").click();
       el("btnDeleteImg").onclick = () =>
-        applyMutatingEndpoint(
-          `/api/sessions/${state.sid}/images/delete`,
-          { page_index: state.pageIndex, bbox: data.bbox, xref: data.xref },
-          "Deleted image"
-        );
+        applyMutatingEndpoint(`/api/sessions/${state.sid}/images/delete`, { page_index: state.pageIndex, bbox: data.bbox, xref: data.xref }, "Deleted image");
     } else if (kind === "vector") {
       const w = Math.round(data.bbox[2] - data.bbox[0]);
       const h = Math.round(data.bbox[3] - data.bbox[1]);
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Vector Path #${data.index}</strong>
-          <div class="hint">Type: ${data.type} • Ops: ${data.item_count}</div>
-          <div class="form-grid-2">
-            <label>Stroke <input id="edVecStroke" type="color" value="${data.color || "#000000"}" /></label>
-            <label>Fill <input id="edVecFill" type="color" value="${data.fill || "#ffffff"}" /></label>
+        <div class="cap-card">
+          <div class="cap-card-title">Shape / Vector #${data.index}</div>
+          <div class="cap-row-2">
+            <label class="cap-label">Stroke <input id="edVecStroke" type="color" value="${data.color || "#000000"}" /></label>
+            <label class="cap-label">Fill <input id="edVecFill" type="color" value="${data.fill || "#ffffff"}" /></label>
           </div>
-          <div class="form-grid-2">
-            <label class="inline-check"><input id="edVecNoStroke" type="checkbox" ${!data.color ? "checked" : ""} /> No Stroke</label>
-            <label class="inline-check"><input id="edVecNoFill" type="checkbox" ${!data.fill ? "checked" : ""} /> No Fill</label>
+          <div class="cap-row-2">
+            <label class="cap-check"><input id="edVecNoStroke" type="checkbox" ${!data.color ? "checked" : ""} /> No Stroke</label>
+            <label class="cap-check"><input id="edVecNoFill" type="checkbox" ${!data.fill ? "checked" : ""} /> No Fill</label>
           </div>
-          <div class="form-grid-2">
-            <label>Width <input id="edVecWidth" type="number" step="0.5" min="0.2" class="input input-sm" value="${data.width}" /></label>
-            <label>Opacity <input id="edVecOpacity" type="number" step="0.05" min="0.05" max="1" class="input input-sm" value="${data.fill_opacity}" /></label>
+          <div class="cap-row-2">
+            <label class="cap-label">Width <input id="edVecWidth" type="number" step="0.5" min="0.2" class="cap-input" value="${data.width}" /></label>
+            <label class="cap-label">Opacity <input id="edVecOpacity" type="number" step="0.05" min="0.05" max="1" class="cap-input" value="${data.fill_opacity}" /></label>
           </div>
-          <div class="form-grid-2">
-            <label>X <input id="edVecX" type="number" class="input input-sm" value="${data.bbox[0]}" /></label>
-            <label>Y <input id="edVecY" type="number" class="input input-sm" value="${data.bbox[1]}" /></label>
-            <label>W <input id="edVecW" type="number" class="input input-sm" value="${w}" /></label>
-            <label>H <input id="edVecH" type="number" class="input input-sm" value="${h}" /></label>
+          <div class="cap-row-2">
+            <label class="cap-label">X <input id="edVecX" type="number" class="cap-input" value="${data.bbox[0]}" /></label>
+            <label class="cap-label">Y <input id="edVecY" type="number" class="cap-input" value="${data.bbox[1]}" /></label>
+            <label class="cap-label">W <input id="edVecW" type="number" class="cap-input" value="${w}" /></label>
+            <label class="cap-label">H <input id="edVecH" type="number" class="cap-input" value="${h}" /></label>
           </div>
-          <div class="btn-row">
-            <button id="btnApplyVecEdit" class="btn btn-primary btn-sm">Update Vector</button>
-            <button id="btnDeleteVec" class="btn btn-danger btn-sm">Delete</button>
+          <div class="cap-btn-pair">
+            <button id="btnApplyVecEdit" class="btn-cap-primary">Apply</button>
+            <button id="btnDeleteVec" class="btn-cap-danger">Delete</button>
           </div>
         </div>
       `;
@@ -1119,96 +1291,73 @@
             stroke_width: Number(el("edVecWidth").value),
             opacity: Number(el("edVecOpacity").value),
           },
-          "Updated vector graphic"
+          "Updated shape"
         );
       };
       el("btnDeleteVec").onclick = () =>
-        applyMutatingEndpoint(
-          `/api/sessions/${state.sid}/vectors/delete`,
-          { page_index: state.pageIndex, bbox: data.bbox },
-          "Deleted vector graphic"
-        );
+        applyMutatingEndpoint(`/api/sessions/${state.sid}/vectors/delete`, { page_index: state.pageIndex, bbox: data.bbox }, "Deleted shape");
     } else if (kind === "annot") {
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Annotation (${escapeHtml(data.type_name)})</strong>
-          <div class="form-grid">
-            <label>Content <textarea id="edAnnContent" class="input" rows="3">${escapeHtml(data.content)}</textarea></label>
-            <div class="form-grid-2">
-              <label>Color <input id="edAnnColor" type="color" value="${data.stroke_color || "#fef08a"}" /></label>
-              <label>Opacity <input id="edAnnOpacity" type="number" min="0.1" max="1" step="0.05" class="input input-sm" value="${data.opacity}" /></label>
-            </div>
+        <div class="cap-card">
+          <div class="cap-card-title">Annotation (${escapeHtml(data.type_name)})</div>
+          <textarea id="edAnnContent" class="cap-input" rows="3">${escapeHtml(data.content)}</textarea>
+          <div class="cap-row-2">
+            <label class="cap-label">Color <input id="edAnnColor" type="color" value="${data.stroke_color || "#fef08a"}" /></label>
+            <label class="cap-label">Opacity <input id="edAnnOpacity" type="number" min="0.1" max="1" step="0.05" class="cap-input" value="${data.opacity}" /></label>
           </div>
-          <div class="btn-row">
-            <button id="btnApplyAnn" class="btn btn-primary btn-sm">Update</button>
-            <button id="btnDeleteAnn" class="btn btn-danger btn-sm">Delete</button>
+          <div class="cap-btn-pair">
+            <button id="btnApplyAnn" class="btn-cap-primary">Apply</button>
+            <button id="btnDeleteAnn" class="btn-cap-danger">Delete</button>
           </div>
         </div>
       `;
       el("btnApplyAnn").onclick = () =>
         applyMutatingEndpoint(
           `/api/sessions/${state.sid}/annotations/update`,
-          {
-            page_index: state.pageIndex,
-            xref: data.xref,
-            content: el("edAnnContent").value,
-            color: el("edAnnColor").value,
-            opacity: Number(el("edAnnOpacity").value),
-          },
+          { page_index: state.pageIndex, xref: data.xref, content: el("edAnnContent").value, color: el("edAnnColor").value, opacity: Number(el("edAnnOpacity").value) },
           "Updated annotation"
         );
       el("btnDeleteAnn").onclick = () =>
-        applyMutatingEndpoint(
-          `/api/sessions/${state.sid}/annotations/delete`,
-          { page_index: state.pageIndex, xref: data.xref },
-          "Deleted annotation"
-        );
+        applyMutatingEndpoint(`/api/sessions/${state.sid}/annotations/delete`, { page_index: state.pageIndex, xref: data.xref }, "Deleted annotation");
     } else if (kind === "widget") {
       const isBool = data.field_type_string === "CheckBox" || typeof data.field_value === "boolean";
       panel.innerHTML = `
-        <div class="section-card">
-          <strong>Form Field: ${escapeHtml(data.field_name)}</strong>
-          <div class="hint">Type: ${escapeHtml(data.field_type_string)}</div>
-          <div class="form-grid">
-            ${
-              isBool
-                ? `<label class="inline-check"><input id="edWidCheck" type="checkbox" ${data.field_value ? "checked" : ""} /> Checked</label>`
-                : `<label>Value <input id="edWidText" class="input input-sm" value="${escapeHtml(data.field_value ?? "")}" /></label>`
-            }
-          </div>
-          <div class="btn-row">
-            <button id="btnSaveWid" class="btn btn-primary btn-sm">Save Field</button>
-            <button id="btnFlattenWid" class="btn btn-sm">Flatten Form</button>
+        <div class="cap-card">
+          <div class="cap-card-title">Form Field: ${escapeHtml(data.field_name)}</div>
+          ${
+            isBool
+              ? `<label class="cap-check"><input id="edWidCheck" type="checkbox" ${data.field_value ? "checked" : ""} /> Checked</label>`
+              : `<input id="edWidText" class="cap-input" value="${escapeHtml(data.field_value ?? "")}" />`
+          }
+          <div class="cap-btn-pair">
+            <button id="btnSaveWid" class="btn-cap-primary">Save</button>
+            <button id="btnFlattenWid" class="btn-cap-subtle">Flatten</button>
           </div>
         </div>
       `;
       el("btnSaveWid").onclick = () => {
         const val = isBool ? el("edWidCheck").checked : el("edWidText").value;
-        applyMutatingEndpoint(
-          `/api/sessions/${state.sid}/widgets/update`,
-          { page_index: state.pageIndex, xref: data.xref, value: val },
-          "Updated form field"
-        );
+        applyMutatingEndpoint(`/api/sessions/${state.sid}/widgets/update`, { page_index: state.pageIndex, xref: data.xref, value: val }, "Updated form field");
       };
       el("btnFlattenWid").onclick = () =>
         applyMutatingEndpoint(`/api/sessions/${state.sid}/annotations/flatten`, { annots: false, widgets: true }, "Flattened form fields");
     }
   }
 
-  // --- Watermark Studio Logic ---
+  // =========================================================
+  // WATERMARK SCANNER & REMOVER
+  // =========================================================
   el("btnScanWatermarks").onclick = scanWatermarks;
 
   async function scanWatermarks() {
     if (!state.sid) return;
-    setStatus("Scanning entire PDF for watermarks...");
     const data = await apiJson(`/api/sessions/${state.sid}/watermarks`);
     state.watermarks = data.candidates || [];
     const list = el("watermarkList");
     list.innerHTML = "";
     if (!state.watermarks.length) {
-      list.innerHTML = `<div class="hint">No obvious structural watermarks detected. You can still use Custom Rules or Scanned Cleaner below.</div>`;
+      list.innerHTML = `<div class="cap-hint">No obvious structural watermarks detected.</div>`;
       el("btnRemoveSelectedWm").disabled = true;
-      setStatus("Scan complete");
       return;
     }
 
@@ -1218,18 +1367,14 @@
       const pct = Math.round((c.confidence || 0) * 100);
       item.innerHTML = `
         <input type="checkbox" class="wm-check" data-wmid="${escapeHtml(c.id)}" ${c.recommended ? "checked" : ""} />
-        <div class="wm-item-body">
-          <div class="wm-item-title">
-            <span class="badge ${pct >= 70 ? "badge-high" : ""}">${c.category.toUpperCase()} ${pct}%</span>
-            ${escapeHtml(c.title)}
-          </div>
+        <div style="flex:1;min-width:0;">
+          <div class="wm-item-title"><span class="badge ${pct >= 70 ? "badge-high" : ""}">${c.category.toUpperCase()} ${pct}%</span>${escapeHtml(c.title)}</div>
           <div class="wm-item-detail">${escapeHtml(c.detail)}</div>
         </div>
       `;
       list.appendChild(item);
     });
     el("btnRemoveSelectedWm").disabled = false;
-    setStatus(`Found ${state.watermarks.length} watermark candidate(s)`);
   }
 
   el("btnRemoveSelectedWm").onclick = async () => {
@@ -1237,17 +1382,10 @@
     const checkedIds = new Set(Array.from(document.querySelectorAll(".wm-check:checked")).map((cb) => cb.dataset.wmid));
     const chosen = state.watermarks.filter((w) => checkedIds.has(w.id));
     if (!chosen.length) {
-      showToast("Check at least one watermark candidate", true);
+      showToast("Check at least one watermark item", true);
       return;
     }
-    const plan = {
-      annot_xrefs: [],
-      ocg_xrefs: [],
-      xobject_objgens: [],
-      xobject_names: [],
-      image_xrefs: [],
-      text_exact: [],
-    };
+    const plan = { annot_xrefs: [], ocg_xrefs: [], xobject_objgens: [], xobject_names: [], image_xrefs: [], text_exact: [] };
     let wantsTint = false;
     chosen.forEach((c) => {
       const p = c.payload || {};
@@ -1261,19 +1399,14 @@
       else if (c.category === "scanned_raster") wantsTint = true;
     });
     if (wantsTint) {
-      plan.raster_cleanup = {
-        enabled: true,
-        mode: "tint",
-        tint_strength: Number(el("tintStrengthSlider").value),
-      };
+      plan.raster_cleanup = { enabled: true, mode: "tint", tint_strength: Number(el("tintStrengthSlider").value) };
     }
-    await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, plan, "Removed selected watermarks");
+    await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, plan, "Removed selected watermarks", true);
     await scanWatermarks();
   };
 
   el("btnQuickStripWm").onclick = async () => {
     if (!state.sid) return;
-    // First scan to grab OCGs / Form XObjects / repeated images with watermark clues, plus global faint/diag sweep
     const data = await apiJson(`/api/sessions/${state.sid}/watermarks`);
     const cands = data.candidates || [];
     const plan = {
@@ -1294,60 +1427,47 @@
       if (c.category === "annotation" && p.xref) plan.annot_xrefs.push(p.xref);
       if ((c.category === "text" || c.category === "repeated_text") && p.text) plan.text_exact.push(p.text);
     });
-    await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, plan, "Auto-stripped watermarks");
+    await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, plan, "Auto-removed watermarks", true);
     await scanWatermarks();
   };
 
   el("btnApplyCustomWm").onclick = async () => {
     if (!state.sid) return;
     const scope = el("wmScopeSelect").value;
-    const plan = {
-      pages: scope === "current" ? [state.pageIndex] : null,
-      text_regex: el("wmCustomRegex").value.trim() || null,
-      remove_diagonal_text: el("wmRuleDiag").checked,
-      remove_watermark_annots: el("wmRuleAnnots").checked,
-      max_text_opacity: el("wmRuleOpacityCheck").checked ? Number(el("wmRuleOpacityVal").value) : null,
-      min_text_luminance: el("wmRuleLumaCheck").checked ? 0.62 : null,
-    };
-    await applyMutatingEndpoint(`/api/sessions/${state.sid}/watermarks/remove`, plan, "Applied custom watermark rule");
+    await applyMutatingEndpoint(
+      `/api/sessions/${state.sid}/watermarks/remove`,
+      {
+        pages: scope === "current" ? [state.pageIndex] : null,
+        text_regex: el("wmCustomRegex").value.trim() || null,
+        remove_diagonal_text: el("wmRuleDiag").checked,
+        remove_watermark_annots: el("wmRuleAnnots").checked,
+        max_text_opacity: el("wmRuleOpacityCheck").checked ? Number(el("wmRuleOpacityVal").value) : null,
+        min_text_luminance: el("wmRuleLumaCheck").checked ? 0.62 : null,
+      },
+      "Applied watermark filter",
+      scope !== "current"
+    );
     await scanWatermarks();
   };
 
   el("tintStrengthSlider").oninput = () => {
     el("tintStrengthVal").textContent = el("tintStrengthSlider").value;
   };
-
-  el("btnCleanScannedTint").onclick = () => {
-    if (!state.sid) return;
+  el("btnCleanScannedTint").onclick = () =>
+    state.sid &&
     applyMutatingEndpoint(
       `/api/sessions/${state.sid}/watermarks/remove`,
-      {
-        pages: [state.pageIndex],
-        raster_cleanup: {
-          enabled: true,
-          mode: "tint",
-          tint_strength: Number(el("tintStrengthSlider").value),
-          pages: [state.pageIndex],
-        },
-      },
-      `Cleaned scanned tint (p.${state.pageIndex + 1})`
+      { pages: [state.pageIndex], raster_cleanup: { enabled: true, mode: "tint", tint_strength: Number(el("tintStrengthSlider").value), pages: [state.pageIndex] } },
+      "Cleaned scanned watermark"
     );
-  };
-
-  el("btnCleanScannedAll").onclick = () => {
-    if (!state.sid) return;
+  el("btnCleanScannedAll").onclick = () =>
+    state.sid &&
     applyMutatingEndpoint(
       `/api/sessions/${state.sid}/watermarks/remove`,
-      {
-        raster_cleanup: {
-          enabled: true,
-          mode: "tint",
-          tint_strength: Number(el("tintStrengthSlider").value),
-        },
-      },
-      "Cleaned scanned tint (all pages)"
+      { raster_cleanup: { enabled: true, mode: "tint", tint_strength: Number(el("tintStrengthSlider").value) } },
+      "Cleaned all scanned pages",
+      true
     );
-  };
 
   el("btnToggleInpaintTool").onclick = () => setTool("inpaint");
   el("btnClearInpaintMask").onclick = () => {
@@ -1362,101 +1482,82 @@
     el("btnApplyInpaintMask").disabled = true;
     await applyMutatingEndpoint(
       `/api/sessions/${state.sid}/watermarks/remove`,
-      {
-        pages: [state.pageIndex],
-        raster_cleanup: {
-          enabled: true,
-          mode: "inpaint",
-          inpaint_strokes_norm: strokes,
-          pages: [state.pageIndex],
-        },
-      },
-      "Applied OpenCV brush inpaint"
+      { pages: [state.pageIndex], raster_cleanup: { enabled: true, mode: "inpaint", inpaint_strokes_norm: strokes, pages: [state.pageIndex] } },
+      "Applied brush eraser"
     );
     setTool("select");
   };
 
-  // --- Power Tools: OCR, Metadata, Raw Content Stream ---
+  // =========================================================
+  // PRO TOOLS, UPLOAD, UNDO/REDO, ZOOM, EXPORT
+  // =========================================================
+  el("btnToolRotate90").onclick = () =>
+    state.sid && applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/rotate`, { page_index: state.pageIndex, delta_deg: 90 }, "Rotated page", true);
   el("btnOcrSearchable").onclick = () =>
-    state.sid &&
-    applyMutatingEndpoint(
-      `/api/sessions/${state.sid}/ocr`,
-      { page_index: state.pageIndex, mode: "searchable" },
-      "Embedded searchable OCR text"
-    );
-
+    state.sid && applyMutatingEndpoint(`/api/sessions/${state.sid}/ocr`, { page_index: state.pageIndex, mode: "searchable" }, "Made page searchable");
   el("btnOcrEditable").onclick = () =>
-    state.sid &&
-    applyMutatingEndpoint(
-      `/api/sessions/${state.sid}/ocr`,
-      { page_index: state.pageIndex, mode: "editable" },
-      "Converted scanned page to editable text"
-    );
-
+    state.sid && applyMutatingEndpoint(`/api/sessions/${state.sid}/ocr`, { page_index: state.pageIndex, mode: "editable" }, "Converted to editable text");
   el("btnSaveMetadata").onclick = () =>
     state.sid &&
-    applyMutatingEndpoint(
-      `/api/sessions/${state.sid}/metadata`,
-      {
-        title: el("metaTitle").value,
-        author: el("metaAuthor").value,
-        subject: el("metaSubject").value,
-        keywords: el("metaKeywords").value,
-      },
-      "Updated metadata"
-    );
+    applyMutatingEndpoint(`/api/sessions/${state.sid}/metadata`, {
+      title: el("metaTitle").value,
+      author: el("metaAuthor").value,
+      subject: el("metaSubject").value,
+      keywords: el("metaKeywords").value,
+    }, "Saved metadata");
 
   el("btnLoadRawStream").onclick = async () => {
     if (!state.sid) return;
     const data = await apiJson(`/api/sessions/${state.sid}/pages/${state.pageIndex}/stream`);
     el("rawStreamEditor").value = data.stream || "";
-    showToast("Loaded content stream");
+    showToast("Loaded PDF stream");
   };
-
   el("btnSaveRawStream").onclick = () =>
-    state.sid &&
-    applyMutatingEndpoint(
-      `/api/sessions/${state.sid}/pages/${state.pageIndex}/stream`,
-      { stream: el("rawStreamEditor").value },
-      "Updated raw PDF content stream"
-    );
+    state.sid && applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/${state.pageIndex}/stream`, { stream: el("rawStreamEditor").value }, "Updated raw stream");
 
-  // --- File Open / Demo / Blank / Export / Undo / Redo / Zoom / Merge ---
   async function uploadPdfFile(file) {
     const fd = new FormData();
     fd.append("file", file);
-    setStatus(`Opening ${file.name}...`);
     const doc = await apiJson("/api/sessions/upload", { method: "POST", body: fd });
-    await loadSessionData(doc, false);
+    await enterStudioWithDoc(doc, false, true);
     await scanWatermarks();
     showToast(`Opened ${file.name}`);
   }
 
+  async function createBlankProject() {
+    const doc = await apiJson("/api/sessions/blank", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    await enterStudioWithDoc(doc, false, true);
+    showToast("Created blank PDF");
+  }
+
   async function loadDemo(kind) {
-    setStatus("Generating demo PDF...");
     const doc = await apiJson("/api/sessions/demo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind }),
     });
-    await loadSessionData(doc, false);
+    await enterStudioWithDoc(doc, false, true);
     await scanWatermarks();
-    showToast(kind === "scanned" ? "Loaded scanned watermarked demo" : "Loaded 5-layer watermarked demo");
+    showToast(kind === "scanned" ? "Loaded scanned demo" : "Loaded watermarked demo");
   }
 
   el("openPdfInput").onchange = (ev) => {
-    if (ev.target.files[0]) uploadPdfFile(ev.target.files[0]);
+    if (ev.target.files[0]) uploadPdfFile(ev.target.files[0]).catch((e) => showToast(e.message, true));
     ev.target.value = "";
   };
-  el("btnEmptyOpen").onclick = () => el("openPdfInput").click();
-  el("btnDemoVector").onclick = () => loadDemo("vector");
-  el("btnEmptyDemo").onclick = () => loadDemo("vector");
-  el("btnDemoScanned").onclick = () => loadDemo("scanned");
-  el("btnEmptyScanned").onclick = () => loadDemo("scanned");
-  el("btnBlankPdf").onclick = async () => {
-    const doc = await apiJson("/api/sessions/blank", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    await loadSessionData(doc, false);
-    showToast("Created blank A4 PDF");
+
+  el("docNamePill").onclick = async () => {
+    if (!state.sid || !state.doc) return;
+    const next = prompt("Rename PDF project:", state.doc.filename);
+    if (!next || next === state.doc.filename) return;
+    const res = await apiJson(`/api/projects/${state.sid}/rename`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: next }),
+    });
+    state.doc.filename = res.project.filename;
+    el("docTitleText").textContent = res.project.filename;
+    showToast("Renamed project");
   };
 
   el("btnExportPdf").onclick = () => {
@@ -1465,21 +1566,28 @@
 
   el("btnUndo").onclick = async () => {
     if (!state.sid) return;
-    const doc = await apiJson(`/api/sessions/${state.sid}/undo`, { method: "POST" });
-    await loadSessionData(doc, true);
-    showToast("Undid last action");
+    const doc = await apiJson(`/api/sessions/${state.sid}/undo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page_index: state.pageIndex }),
+    });
+    await enterStudioWithDoc(doc, true, true);
+    showToast("Undid");
   };
 
   el("btnRedo").onclick = async () => {
     if (!state.sid) return;
-    const doc = await apiJson(`/api/sessions/${state.sid}/redo`, { method: "POST" });
-    await loadSessionData(doc, true);
-    showToast("Redid action");
+    const doc = await apiJson(`/api/sessions/${state.sid}/redo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page_index: state.pageIndex }),
+    });
+    await enterStudioWithDoc(doc, true, true);
+    showToast("Redid");
   };
 
   el("btnInsertBlankPage").onclick = () =>
-    state.sid &&
-    applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/insert_blank`, { insert_at: state.pageIndex + 1 }, "Inserted blank page");
+    state.sid && applyMutatingEndpoint(`/api/sessions/${state.sid}/pages/insert_blank`, { insert_at: state.pageIndex + 1 }, "Added blank page", true);
 
   el("mergePdfSideInput").onchange = async (ev) => {
     if (!state.sid || !ev.target.files[0]) return;
@@ -1487,7 +1595,7 @@
     fd.append("file", ev.target.files[0]);
     ev.target.value = "";
     const resp = await apiJson(`/api/sessions/${state.sid}/pages/merge`, { method: "POST", body: fd });
-    await loadSessionData(resp.doc, true);
+    await enterStudioWithDoc({ ...resp.doc, page_data: resp.page_data }, true, true);
     showToast("Merged PDF");
   };
 
@@ -1512,7 +1620,7 @@
     fd.append("x1", String(b[2]));
     fd.append("y1", String(b[3]));
     const resp = await apiJson(`/api/sessions/${state.sid}/images/replace`, { method: "POST", body: fd });
-    await loadSessionData(resp.doc, true);
+    await enterStudioWithDoc({ ...resp.doc, page_data: resp.page_data }, true, false);
     showToast("Replaced image");
   };
 
@@ -1529,24 +1637,27 @@
   };
   el("btnZoomFit").onclick = () => {
     state.zoom = 1.0;
-    updateStageDimensions();
+    refitCanvas();
     renderPageImage();
   };
 
-  // Drag & Drop PDF onto window
+  // Global drag & drop PDF onto window
   window.addEventListener("dragover", (ev) => ev.preventDefault());
   window.addEventListener("drop", (ev) => {
     ev.preventDefault();
+    if (ev.target.closest("#startDropCard")) return;
     const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
     if (f && f.name.toLowerCase().endsWith(".pdf")) {
       uploadPdfFile(f).catch((e) => showToast(e.message, true));
     }
   });
 
-  // Global keyboard shortcuts (Ctrl+Z, Ctrl+Y, Delete)
+  window.addEventListener("resize", () => refitCanvas());
+
   window.addEventListener("keydown", async (ev) => {
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const editingField = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+    if (state.view !== "studio") return;
 
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && !editingField) {
       ev.preventDefault();
@@ -1563,29 +1674,13 @@
       const { kind, data } = state.selected;
       try {
         if (kind === "text") {
-          await applyMutatingEndpoint(
-            `/api/sessions/${state.sid}/text/delete`,
-            { page_index: state.pageIndex, bbox: data.bbox, exact_text: data.text, angle: data.angle },
-            "Deleted text"
-          );
+          await applyMutatingEndpoint(`/api/sessions/${state.sid}/text/delete`, { page_index: state.pageIndex, bbox: data.bbox, exact_text: data.text, angle: data.angle }, "Deleted text");
         } else if (kind === "image") {
-          await applyMutatingEndpoint(
-            `/api/sessions/${state.sid}/images/delete`,
-            { page_index: state.pageIndex, bbox: data.bbox, xref: data.xref },
-            "Deleted image"
-          );
+          await applyMutatingEndpoint(`/api/sessions/${state.sid}/images/delete`, { page_index: state.pageIndex, bbox: data.bbox, xref: data.xref }, "Deleted image");
         } else if (kind === "vector") {
-          await applyMutatingEndpoint(
-            `/api/sessions/${state.sid}/vectors/delete`,
-            { page_index: state.pageIndex, bbox: data.bbox },
-            "Deleted vector graphic"
-          );
+          await applyMutatingEndpoint(`/api/sessions/${state.sid}/vectors/delete`, { page_index: state.pageIndex, bbox: data.bbox }, "Deleted shape");
         } else if (kind === "annot") {
-          await applyMutatingEndpoint(
-            `/api/sessions/${state.sid}/annotations/delete`,
-            { page_index: state.pageIndex, xref: data.xref },
-            "Deleted annotation"
-          );
+          await applyMutatingEndpoint(`/api/sessions/${state.sid}/annotations/delete`, { page_index: state.pageIndex, xref: data.xref }, "Deleted annotation");
         }
       } catch (e) {
         showToast(e.message, true);
@@ -1593,12 +1688,17 @@
     }
   });
 
-  // Boot with pre-loaded CLI session if provided
+  // Boot: open CLI PDF if provided, otherwise show CapCut Start Menu with Recent Projects
   const initSid = document.body.dataset.initialSession;
   if (initSid) {
-    apiJson(`/api/sessions/${initSid}/info`)
-      .then((doc) => loadSessionData(doc, false))
+    apiJson(`/api/sessions/${initSid}/info?include_page=1`)
+      .then((doc) => enterStudioWithDoc(doc, false, true))
       .then(() => scanWatermarks())
-      .catch((e) => showToast(e.message, true));
+      .catch((e) => {
+        showToast(e.message, true);
+        showStartScreen();
+      });
+  } else {
+    showStartScreen();
   }
 })();

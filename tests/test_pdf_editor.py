@@ -35,14 +35,21 @@ def test_detect_and_remove_all_five_structural_watermarks(tmp_path):
     assert "annotation" in categories
     assert "image" in categories
     assert "text" in categories or "repeated_text" in categories
+    # OCG Watermark_Draft_Layer must be high-confidence recommended even with underscores
+    ocg_cands = [c for c in cands if c["category"] == "ocg"]
+    assert ocg_cands and ocg_cands[0]["recommended"] is True
+    # Body prose mentioning the word "watermark" must NOT be flagged as a watermark candidate
+    assert all("This document demonstrates" not in c["title"] for c in cands)
 
-    # Build removal plan from detected recommended candidates
+    # Build removal plan from detected recommended candidates (including remove_all_faint_or_diag like 1-Click Auto Remove)
     plan = {
         "annot_xrefs": [c["payload"]["xref"] for c in cands if c["category"] == "annotation"],
         "ocg_xrefs": [c["payload"]["ocg_xref"] for c in cands if c["category"] == "ocg"],
         "xobject_objgens": [c["payload"]["objgen"] for c in cands if c["category"] == "xobject" and c["recommended"]],
         "image_xrefs": [c["payload"]["image_xref"] for c in cands if c["category"] == "image" and c["recommended"]],
         "text_exact": [c["payload"]["text"] for c in cands if c["category"] in ("text", "repeated_text") and c["recommended"]],
+        "remove_watermark_annots": True,
+        "remove_all_faint_or_diag": True,
     }
     res = watermark_engine.remove_watermarks(demo_pdf, cleaned_pdf, plan)
     assert res["removed_annots"] >= 2
@@ -56,9 +63,10 @@ def test_detect_and_remove_all_five_structural_watermarks(tmp_path):
         assert "CONFIDENTIAL" not in full_text
         assert "DRAFT COPY" not in full_text
         assert "SAMPLE XOBJECT" not in full_text
-        # Real body text must remain intact
+        # Real body text (including sentence mentioning "watermark removal") must remain intact
         assert "Quarterly Engineering Report" in full_text
         assert "Executive Summary" in full_text
+        assert "This document demonstrates OmniPDF Studio" in full_text
         assert "Latency Reduction" in full_text
         assert "42.5%" in full_text
         # Watermark stamp annotations gone, normal editor sticky note still intact on page 0
@@ -231,10 +239,12 @@ def test_flask_api_session_undo_redo_and_export(tmp_path):
     app = create_app(sessions_root=str(tmp_path / "sessions"))
     client = app.test_client()
 
-    # Load homepage
+    # Load homepage (CapCut Start Menu + Studio)
     r_home = client.get("/")
     assert r_home.status_code == 200
-    assert b"OmniPDF Studio" in r_home.data
+    assert b"OmniPDF" in r_home.data
+    assert b"Recent Projects" in r_home.data
+    assert b"Upload PDF File" in r_home.data
 
     # Create demo watermarked session
     r_demo = client.post("/api/sessions/demo", json={"kind": "vector"})
@@ -280,3 +290,69 @@ def test_flask_api_session_undo_redo_and_export(tmp_path):
     r_dl = client.get(f"/api/sessions/{sid}/download")
     assert r_dl.status_code == 200
     assert r_dl.data.startswith(b"%PDF")
+
+
+def test_start_menu_recent_projects_persistence_and_caching(tmp_path):
+    sessions_dir = str(tmp_path / "persistent_projects")
+    app1 = create_app(sessions_root=sessions_dir)
+    c1 = app1.test_client()
+
+    # Upload a PDF file via Start Menu upload endpoint
+    pdf_src = str(tmp_path / "upload_src.pdf")
+    sample_generator.generate_demo_pdf(pdf_src)
+    with open(pdf_src, "rb") as f:
+        r_up = c1.post(
+            "/api/sessions/upload",
+            data={"file": (f, "client_proposal.pdf")},
+            content_type="multipart/form-data",
+        )
+    assert r_up.status_code == 200
+    up_doc = r_up.get_json()
+    sid = up_doc["session_id"]
+    assert "page_data" in up_doc
+    assert "revision" in up_doc
+
+    # Mutation returns updated doc AND page_data in one single roundtrip
+    r_add = c1.post(
+        f"/api/sessions/{sid}/text/add",
+        json={"page_index": 0, "x": 60, "y": 420, "text": "Persistent Note", "active_page": 0},
+    )
+    assert r_add.status_code == 200
+    add_json = r_add.get_json()
+    assert "page_data" in add_json
+    assert any("Persistent Note" in sp["text"] for sp in add_json["page_data"]["text_spans"])
+
+    # Rename project and check Recent Projects listing + thumbnail
+    r_ren = c1.post(f"/api/projects/{sid}/rename", json={"filename": "renamed_proposal.pdf"})
+    assert r_ren.status_code == 200
+    assert r_ren.get_json()["project"]["filename"] == "renamed_proposal.pdf"
+
+    r_list = c1.get("/api/projects")
+    assert r_list.status_code == 200
+    projs = r_list.get_json()["projects"]
+    assert len(projs) == 1
+    assert projs[0]["project_id"] == sid
+    assert projs[0]["filename"] == "renamed_proposal.pdf"
+
+    r_thumb = c1.get(projs[0]["thumb_url"])
+    assert r_thumb.status_code == 200
+    assert r_thumb.data[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Simulate full server restart with a brand-new Flask app instance pointing to same root
+    app2 = create_app(sessions_root=sessions_dir)
+    c2 = app2.test_client()
+    r_list2 = c2.get("/api/projects")
+    assert r_list2.status_code == 200
+    assert len(r_list2.get_json()["projects"]) == 1
+
+    # Reopen persisted project from Start Menu and confirm edited text survived restart
+    r_reopen = c2.post(f"/api/projects/{sid}/open", json={"page_index": 0})
+    assert r_reopen.status_code == 200
+    reopen_doc = r_reopen.get_json()
+    assert reopen_doc["filename"] == "renamed_proposal.pdf"
+    assert any("Persistent Note" in sp["text"] for sp in reopen_doc["page_data"]["text_spans"])
+
+    # Delete project from Start Menu
+    r_del = c2.delete(f"/api/projects/{sid}")
+    assert r_del.status_code == 200
+    assert c2.get("/api/projects").get_json()["projects"] == []

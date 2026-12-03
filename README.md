@@ -4,6 +4,11 @@ Full-spectrum local PDF editing software and multi-layer watermark removal suite
 
 ## Features
 
+### Start Menu & Studio Workspace
+- **Start Menu & Persistent Recent Projects**: Opens to a CapCut-inspired project hub showing your previous PDF files with pre-rendered cover thumbnails, page counts, timestamps, search, rename, and delete, alongside a prominent **Upload PDF** dropzone, Blank Document, and Demo samples.
+- **Icon Rail & Bottom Pages Timeline**: Clean left tool rail (`Watermark`, `Text`, `Draw`, `Media`, `Layers`, `Tools`), unobtrusive center preview canvas (hover or toggle **Show Boxes**), contextual right **Details** panel, and a bottom horizontal **Pages Timeline** strip.
+- **Fast Caching & Single-Roundtrip Edits**: In-memory LRU page/render caching, persistent thumbnail pre-rendering, immutable revision caching, and combined edit responses keep edits, page switching, and Undo/Redo fast.
+
 ### Multi-Layer Watermark Removal
 - **Auto Watermark Scanner**: Detects and categorizes Optional Content Group (OCG) watermark layers, Form XObject overlays (`/Do`), Watermark/Stamp annotations, diagonal/faint/repeated text, repeated image XObjects, and rasterized/scanned pages.
 - **Structural Content-Stream Removal (`pikepdf`)**: Surgically removes watermark annotations, strips OCG `BDC...EMC` blocks and catalog references, removes Form/Image XObject `/Do` calls, and filters rotated/transparent/faint text & vector operators without destroying underlying document text or graphics.

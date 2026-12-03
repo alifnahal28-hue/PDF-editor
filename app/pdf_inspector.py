@@ -5,12 +5,41 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
+import threading
+from collections import OrderedDict
 from typing import Any
 
 import pikepdf
 import pymupdf
 
 from app.pdf_utils import int_color_to_hex, matrix_angle_deg, rgb_tuple_to_hex
+
+_CACHE_LOCK = threading.Lock()
+_DOC_CACHE: OrderedDict[tuple[str, float, int], dict[str, Any]] = OrderedDict()
+_PAGE_CACHE: OrderedDict[tuple[str, float, int, int], dict[str, Any]] = OrderedDict()
+_RENDER_CACHE: OrderedDict[tuple[str, float, int, int, float], bytes] = OrderedDict()
+
+
+def _file_sig(pdf_path: str) -> tuple[str, float, int]:
+    st = os.stat(pdf_path)
+    return (os.path.abspath(pdf_path), round(st.st_mtime, 4), int(st.st_size))
+
+
+def _lru_get(cache: OrderedDict, key: Any) -> Any:
+    with _CACHE_LOCK:
+        val = cache.get(key)
+        if val is not None:
+            cache.move_to_end(key)
+        return val
+
+
+def _lru_put(cache: OrderedDict, key: Any, val: Any, max_items: int) -> None:
+    with _CACHE_LOCK:
+        cache[key] = val
+        cache.move_to_end(key)
+        while len(cache) > max_items:
+            cache.popitem(last=False)
 
 
 def _safe_str(value: Any) -> str:
@@ -109,8 +138,14 @@ def _collect_page_xobjects(pike_page: pikepdf.Page) -> list[dict[str, Any]]:
     return items
 
 
-def inspect_document(pdf_path: str) -> dict[str, Any]:
-    """Inspect document-wide metadata, pages, OCG layers, and XObject/image repetition."""
+def inspect_document(pdf_path: str, include_xobjects: bool = True) -> dict[str, Any]:
+    """Inspect document-wide metadata, pages, OCG layers, and XObject/image repetition (cached)."""
+    sig = _file_sig(pdf_path)
+    cache_key = (sig[0], sig[1], sig[2], include_xobjects)
+    cached = _lru_get(_DOC_CACHE, cache_key)
+    if cached is not None:
+        return cached
+
     with pymupdf.open(pdf_path) as doc:
         meta = dict(doc.metadata or {})
         ocgs_raw = doc.get_ocgs() or {}
@@ -140,7 +175,7 @@ def inspect_document(pdf_path: str) -> dict[str, Any]:
                 if xref > 0:
                     image_page_map.setdefault(xref, set()).add(idx)
 
-        doc_info = {
+        doc_info: dict[str, Any] = {
             "page_count": len(doc),
             "is_encrypted": bool(doc.is_encrypted),
             "metadata": {k: _safe_str(v) for k, v in meta.items()},
@@ -153,42 +188,50 @@ def inspect_document(pdf_path: str) -> dict[str, Any]:
             },
         }
 
-    with pikepdf.open(pdf_path) as pdf:
-        xobj_pages: dict[str, dict[str, Any]] = {}
-        for idx, p in enumerate(pdf.pages):
-            for xo in _collect_page_xobjects(p):
-                key = xo["objgen"]
-                rec = xobj_pages.setdefault(
-                    key,
-                    {
-                        "objgen": key,
-                        "names": set(),
-                        "subtype": xo["subtype"],
-                        "text_preview": xo.get("text_preview", ""),
-                        "pages": [],
-                    },
-                )
-                rec["names"].add(xo["name"])
-                if idx not in rec["pages"]:
-                    rec["pages"].append(idx)
-        doc_info["xobjects"] = [
-            {
-                "objgen": rec["objgen"],
-                "names": sorted(rec["names"]),
-                "subtype": rec["subtype"],
-                "text_preview": rec["text_preview"],
-                "pages": rec["pages"],
-            }
-            for rec in xobj_pages.values()
-        ]
-        doc_info["pdf_version"] = str(pdf.pdf_version)
+    if include_xobjects:
+        with pikepdf.open(pdf_path) as pdf:
+            xobj_pages: dict[str, dict[str, Any]] = {}
+            for idx, p in enumerate(pdf.pages):
+                for xo in _collect_page_xobjects(p):
+                    key = xo["objgen"]
+                    rec = xobj_pages.setdefault(
+                        key,
+                        {
+                            "objgen": key,
+                            "names": set(),
+                            "subtype": xo["subtype"],
+                            "text_preview": xo.get("text_preview", ""),
+                            "pages": [],
+                        },
+                    )
+                    rec["names"].add(xo["name"])
+                    if idx not in rec["pages"]:
+                        rec["pages"].append(idx)
+            doc_info["xobjects"] = [
+                {
+                    "objgen": rec["objgen"],
+                    "names": sorted(rec["names"]),
+                    "subtype": rec["subtype"],
+                    "text_preview": rec["text_preview"],
+                    "pages": rec["pages"],
+                }
+                for rec in xobj_pages.values()
+            ]
+            doc_info["pdf_version"] = str(pdf.pdf_version)
 
+    _lru_put(_DOC_CACHE, cache_key, doc_info, max_items=32)
     return doc_info
 
 
 def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
-    """Inspect every visible & structural element on a single PDF page."""
-    doc_info = inspect_document(pdf_path)
+    """Inspect every visible & structural element on a single PDF page (cached)."""
+    sig = _file_sig(pdf_path)
+    page_cache_key = (sig[0], sig[1], sig[2], page_index)
+    cached_page = _lru_get(_PAGE_CACHE, page_cache_key)
+    if cached_page is not None:
+        return cached_page
+
+    doc_info = inspect_document(pdf_path, include_xobjects=False)
     repeated_imgs = doc_info.get("repeated_image_xrefs", {})
 
     with pymupdf.open(pdf_path) as doc:
@@ -377,6 +420,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
         page_data["fonts"] = fonts
         page_data["extgstates"] = extgstates
 
+    _lru_put(_PAGE_CACHE, page_cache_key, page_data, max_items=64)
     return page_data
 
 
@@ -390,12 +434,21 @@ def get_raw_content_stream(pdf_path: str, page_index: int) -> str:
 
 
 def render_page_png(pdf_path: str, page_index: int, zoom: float = 1.5) -> bytes:
-    """Render a PDF page to PNG bytes at the requested zoom factor."""
+    """Render a PDF page to PNG bytes at the requested zoom factor (LRU cached)."""
+    z_round = round(float(zoom), 2)
+    sig = _file_sig(pdf_path)
+    rkey = (sig[0], sig[1], sig[2], page_index, z_round)
+    cached = _lru_get(_RENDER_CACHE, rkey)
+    if cached is not None:
+        return cached
+
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        mat = pymupdf.Matrix(zoom, zoom)
+        mat = pymupdf.Matrix(z_round, z_round)
         pix = page.get_pixmap(matrix=mat, alpha=False)
-        return pix.tobytes("png")
+        data = pix.tobytes("png")
+    _lru_put(_RENDER_CACHE, rkey, data, max_items=96)
+    return data
 
 
 def extract_image_data_uri(pdf_path: str, xref: int) -> tuple[bytes, str]:

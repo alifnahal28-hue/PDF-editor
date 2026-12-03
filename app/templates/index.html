@@ -3,275 +3,367 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniPDF Studio — Full-Element PDF Editor & Watermark Remover</title>
+  <title>OmniPDF — CapCut-Style PDF Studio &amp; Watermark Remover</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
 </head>
 <body data-initial-session="{{ initial_session_id }}">
-  <div id="app" class="studio-shell">
-    <!-- Top Bar -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-logo">PDF</div>
+  <!-- Thin Top Loading Indicator -->
+  <div id="topProgress" class="top-progress hidden"></div>
+
+  <!-- Hidden File Inputs -->
+  <input id="openPdfInput" type="file" accept=".pdf,application/pdf" hidden />
+  <input id="addImageInput" type="file" accept="image/*" hidden />
+  <input id="replaceImageInput" type="file" accept="image/*" hidden />
+  <input id="mergePdfInput" type="file" accept=".pdf,application/pdf" hidden />
+
+  <!-- =========================================================
+       VIEW 1: CAPCUT-STYLE START MENU (RECENT FILES + UPLOAD)
+       ========================================================= -->
+  <section id="startScreen" class="start-screen">
+    <aside class="start-sidebar">
+      <div class="start-brand">
+        <div class="cap-badge">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <path d="M9 14l2 2 4-4"/>
+          </svg>
+        </div>
         <div>
-          <div class="brand-name">OmniPDF Studio</div>
-          <div id="docSubtitle" class="brand-sub">No document loaded</div>
+          <div class="brand-title">OmniPDF</div>
+          <div class="brand-tag">Studio Editor</div>
         </div>
       </div>
 
-      <div class="toolbar-group">
-        <label class="btn btn-primary file-btn" title="Open PDF file">
-          Open PDF
-          <input id="openPdfInput" type="file" accept=".pdf,application/pdf" hidden />
-        </label>
-        <button id="btnDemoVector" class="btn" title="Load multi-page demo PDF with 5 watermark types">Demo Watermarked</button>
-        <button id="btnDemoScanned" class="btn" title="Load rasterized scanned PDF with baked-in watermark">Demo Scanned</button>
-        <button id="btnBlankPdf" class="btn" title="Create blank A4 PDF">Blank</button>
+      <nav class="start-nav">
+        <button class="start-nav-item active" id="navStartHome">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          Projects
+        </button>
+        <button class="start-nav-item" id="btnStartUploadSide">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          Upload PDF
+        </button>
+        <button class="start-nav-item" id="btnStartBlankSide">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="9" y1="12" x2="15" y2="12"/></svg>
+          New Blank PDF
+        </button>
+      </nav>
+
+      <div class="start-side-footer">
+        <div class="side-section-label">Try Interactive Demos</div>
+        <button class="demo-pill-btn" id="btnStartDemoVector">Watermarked Report Demo</button>
+        <button class="demo-pill-btn" id="btnStartDemoScanned">Scanned Stamp Demo</button>
+      </div>
+    </aside>
+
+    <main class="start-main">
+      <!-- Hero Upload / Create Card -->
+      <div id="startDropCard" class="hero-create-card">
+        <div class="hero-left">
+          <div class="hero-eyebrow">Fast · Local · Every PDF Element Editable</div>
+          <h1>Create or Edit a PDF Project</h1>
+          <p>Drop a PDF file here to remove watermarks cleanly and edit text, images, shapes, layers, forms, and pages.</p>
+          <div class="hero-cta-row">
+            <button id="btnHeroUpload" class="btn-cap-primary">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              Upload PDF File
+            </button>
+            <button id="btnHeroBlank" class="btn-cap-ghost">Blank Document</button>
+            <button id="btnHeroDemo" class="btn-cap-ghost">Try Sample PDF</button>
+          </div>
+        </div>
+        <div class="hero-drop-visual">
+          <div class="drop-orbit">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <path d="M12 18v-6"/><path d="M9 15l3-3 3 3"/>
+            </svg>
+            <span>Drop PDF here</span>
+          </div>
+        </div>
       </div>
 
-      <div class="toolbar-sep"></div>
-
-      <div class="toolbar-group">
-        <button id="btnUndo" class="btn" disabled title="Undo (Ctrl+Z)">Undo</button>
-        <button id="btnRedo" class="btn" disabled title="Redo (Ctrl+Y)">Redo</button>
+      <!-- Recent Projects Section -->
+      <div class="recent-header">
+        <div class="recent-title-group">
+          <h2>Recent Projects</h2>
+          <span id="recentCountBadge" class="count-badge">0</span>
+        </div>
+        <div class="recent-controls">
+          <input id="recentSearchInput" class="cap-input search-input" placeholder="Search previous files..." />
+        </div>
       </div>
 
-      <div class="toolbar-sep"></div>
+      <div id="recentProjectsGrid" class="projects-grid"></div>
+    </main>
+  </section>
 
-      <div class="toolbar-group tool-modes" id="toolModes">
-        <button class="tool-btn active" data-tool="select" title="Select, inspect, drag, resize & double-click edit any element">Select</button>
-        <button class="tool-btn" data-tool="add_text" title="Click anywhere to add text">Text</button>
-        <button class="tool-btn" data-tool="add_image" title="Click or drag to place an image">Image</button>
-        <button class="tool-btn" data-tool="rect" title="Draw rectangle">Rect</button>
-        <button class="tool-btn" data-tool="circle" title="Draw ellipse/circle">Circle</button>
-        <button class="tool-btn" data-tool="arrow" title="Draw arrow">Arrow</button>
-        <button class="tool-btn" data-tool="ink" title="Freehand ink pen">Pen</button>
-        <button class="tool-btn" data-tool="highlight" title="Highlight area">Highlight</button>
-        <button class="tool-btn" data-tool="redact" title="Permanently redact area">Redact</button>
-        <button class="tool-btn" data-tool="inpaint" title="Paint mask over scanned watermark">Inpaint</button>
-        <button class="tool-btn" data-tool="crop" title="Drag crop box for current page">Crop</button>
+  <!-- =========================================================
+       VIEW 2: CAPCUT-STYLE STUDIO WORKSPACE
+       ========================================================= -->
+  <section id="studioScreen" class="studio-shell hidden">
+    <!-- Top Header -->
+    <header class="studio-topbar">
+      <div class="top-left">
+        <button id="btnBackHome" class="btn-cap-icon-text" title="Back to Projects Start Menu">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          Projects
+        </button>
+        <button id="btnTopUpload" class="btn-cap-subtle" title="Open another PDF">Open PDF</button>
+        <div class="doc-pill" id="docNamePill" title="Click to rename project">
+          <span id="docTitleText">document.pdf</span>
+        </div>
+        <div class="undo-redo-group">
+          <button id="btnUndo" class="btn-cap-icon" disabled title="Undo (Ctrl+Z)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          </button>
+          <button id="btnRedo" class="btn-cap-icon" disabled title="Redo (Ctrl+Y)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+          </button>
+        </div>
       </div>
 
-      <div class="toolbar-sep"></div>
-
-      <div class="toolbar-group zoom-group">
-        <button id="btnZoomOut" class="btn btn-icon" title="Zoom Out">-</button>
-        <span id="zoomLabel" class="zoom-label">100%</span>
-        <button id="btnZoomIn" class="btn btn-icon" title="Zoom In">+</button>
-        <button id="btnZoomFit" class="btn" title="Fit page width">Fit</button>
+      <div class="top-center">
+        <span id="pageCounterLabel" class="page-counter">Page 1 / 1</span>
+        <div class="zoom-pill">
+          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out">-</button>
+          <span id="zoomLabel">100%</span>
+          <button id="btnZoomIn" class="zoom-btn" title="Zoom In">+</button>
+          <button id="btnZoomFit" class="zoom-btn zoom-fit" title="Fit Canvas">Fit</button>
+        </div>
       </div>
 
-      <div class="toolbar-spacer"></div>
-
-      <button id="btnExportPdf" class="btn btn-accent" disabled title="Download edited PDF">Export PDF</button>
+      <div class="top-right">
+        <button id="btnToggleBoxes" class="btn-cap-subtle" title="Toggle always-visible bounding boxes">
+          Show Boxes
+        </button>
+        <button id="btnExportPdf" class="btn-cap-primary">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Export PDF
+        </button>
+      </div>
     </header>
 
-    <!-- Hidden inputs -->
-    <input id="addImageInput" type="file" accept="image/*" hidden />
-    <input id="replaceImageInput" type="file" accept="image/*" hidden />
-    <input id="mergePdfInput" type="file" accept=".pdf,application/pdf" hidden />
+    <!-- Studio Body: Icon Rail + Drawer + Center Player + Right Details -->
+    <div class="studio-main-grid" id="studioMainGrid">
+      <!-- CapCut Left Icon Rail -->
+      <nav class="icon-rail" id="iconRail">
+        <button class="rail-btn active" data-rail="watermark" title="Remove Watermarks">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg>
+          <span>Watermark</span>
+        </button>
+        <button class="rail-btn" data-rail="text" title="Add &amp; Edit Text">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          <span>Text</span>
+        </button>
+        <button class="rail-btn" data-rail="draw" title="Draw Shapes, Pen, Highlight &amp; Redact">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+          <span>Draw</span>
+        </button>
+        <button class="rail-btn" data-rail="media" title="Images &amp; Logos">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Media</span>
+        </button>
+        <button class="rail-btn" data-rail="elements" title="All Page Elements &amp; Layers">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>Layers</span>
+        </button>
+        <button class="rail-btn" data-rail="tools" title="OCR, Crop, Metadata &amp; Stream">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.41-1.51 1z"/></svg>
+          <span>Tools</span>
+        </button>
+      </nav>
 
-    <!-- Main 3-Pane Studio -->
-    <div class="workspace">
-      <!-- Left Dock: Pages & Elements -->
-      <aside class="dock dock-left">
-        <div class="dock-tabs">
-          <button class="dock-tab active" data-left-tab="pages">Pages</button>
-          <button class="dock-tab" data-left-tab="elements">All Elements</button>
-        </div>
-
-        <div id="leftTabPages" class="dock-body active">
-          <div class="mini-actions">
-            <button id="btnInsertBlankPage" class="btn btn-sm">+ Blank Page</button>
-            <label class="btn btn-sm file-btn">
-              + Merge PDF
-              <input id="mergePdfSideInput" type="file" accept=".pdf,application/pdf" hidden />
-            </label>
+      <!-- Left Contextual Drawer -->
+      <aside class="tool-drawer" id="toolDrawer">
+        <!-- Drawer 1: Watermarks -->
+        <div class="drawer-pane active" data-drawer="watermark">
+          <div class="drawer-head">
+            <span>Watermark Remover</span>
+            <button id="btnScanWatermarks" class="btn-cap-sm">Scan</button>
           </div>
-          <div id="pageThumbs" class="thumb-list"></div>
+
+          <button id="btnQuickStripWm" class="btn-cap-primary full-w">1-Click Auto Remove</button>
+
+          <div id="watermarkList" class="wm-list"></div>
+          <button id="btnRemoveSelectedWm" class="btn-cap-subtle full-w" disabled>Remove Checked</button>
+
+          <div class="cap-card">
+            <div class="cap-card-title">Custom Filter</div>
+            <input id="wmCustomRegex" class="cap-input" placeholder="Match text (e.g. DRAFT)" />
+            <div class="cap-row-2">
+              <select id="wmScopeSelect" class="cap-input">
+                <option value="all">All Pages</option>
+                <option value="current">This Page</option>
+              </select>
+              <label class="cap-check"><input id="wmRuleDiag" type="checkbox" /> Diagonal</label>
+            </div>
+            <div class="cap-row-2">
+              <label class="cap-check"><input id="wmRuleAnnots" type="checkbox" /> Stamps</label>
+              <label class="cap-check"><input id="wmRuleLumaCheck" type="checkbox" /> Faint Gray</label>
+            </div>
+            <label class="cap-check">
+              <input id="wmRuleOpacityCheck" type="checkbox" /> Opacity &lt;=
+              <input id="wmRuleOpacityVal" type="number" min="0.05" max="0.99" step="0.05" value="0.75" class="cap-num" />
+            </label>
+            <button id="btnApplyCustomWm" class="btn-cap-subtle full-w">Apply Filter</button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-title">Scanned / Baked-In Cleaner</div>
+            <label class="cap-slider-label">Strength <span id="tintStrengthVal">0.55</span>
+              <input id="tintStrengthSlider" type="range" min="0.1" max="0.95" step="0.05" value="0.55" />
+            </label>
+            <div class="cap-btn-pair">
+              <button id="btnCleanScannedTint" class="btn-cap-subtle">Clean Page</button>
+              <button id="btnCleanScannedAll" class="btn-cap-subtle">All Pages</button>
+            </div>
+            <div class="cap-btn-pair">
+              <button id="btnToggleInpaintTool" class="btn-cap-subtle">Brush Eraser</button>
+              <button id="btnApplyInpaintMask" class="btn-cap-primary" disabled>Apply</button>
+              <button id="btnClearInpaintMask" class="btn-cap-icon" title="Clear Brush">x</button>
+            </div>
+          </div>
         </div>
 
-        <div id="leftTabElements" class="dock-body">
-          <input id="elementFilterInput" class="input input-sm" placeholder="Filter text, images, vectors, layers..." />
+        <!-- Drawer 2: Text -->
+        <div class="drawer-pane" data-drawer="text">
+          <div class="drawer-head"><span>Text Editor</span></div>
+          <button id="btnModeAddText" class="btn-cap-primary full-w">+ Click Page to Add Text</button>
+          <p class="cap-hint">Tip: Double-click any text directly on the PDF page to edit it inline, or drag to move.</p>
+          <div class="cap-card">
+            <div class="cap-card-title">Quick Text Defaults</div>
+            <label class="cap-label">Default Color <input id="defaultTextColor" type="color" value="#111827" /></label>
+            <label class="cap-label">Default Size (pt) <input id="defaultTextSize" type="number" class="cap-input" value="14" min="6" max="96" /></label>
+          </div>
+        </div>
+
+        <!-- Drawer 3: Draw & Shapes -->
+        <div class="drawer-pane" data-drawer="draw">
+          <div class="drawer-head"><span>Draw &amp; Annotate</span></div>
+          <div class="tool-grid">
+            <button class="tool-tile active" data-tool="select">Select</button>
+            <button class="tool-tile" data-tool="rect">Rectangle</button>
+            <button class="tool-tile" data-tool="circle">Circle</button>
+            <button class="tool-tile" data-tool="arrow">Arrow</button>
+            <button class="tool-tile" data-tool="ink">Free Pen</button>
+            <button class="tool-tile" data-tool="highlight">Highlight</button>
+            <button class="tool-tile" data-tool="redact">Redact Box</button>
+            <button class="tool-tile" data-tool="inpaint">Inpaint</button>
+          </div>
+          <div class="cap-card">
+            <div class="cap-card-title">Brush &amp; Shape Style</div>
+            <div class="cap-row-2">
+              <label class="cap-label">Stroke <input id="drawStrokeColor" type="color" value="#00d2ff" /></label>
+              <label class="cap-label">Fill <input id="drawFillColor" type="color" value="#fde047" /></label>
+            </div>
+            <div class="cap-row-2">
+              <label class="cap-check"><input id="drawNoFill" type="checkbox" checked /> No Fill</label>
+              <label class="cap-label">Width <input id="drawStrokeWidth" type="number" min="0.5" max="24" step="0.5" value="2" class="cap-num" /></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Drawer 4: Media / Images -->
+        <div class="drawer-pane" data-drawer="media">
+          <div class="drawer-head"><span>Images &amp; Logos</span></div>
+          <button id="btnAddImageTool" class="btn-cap-primary full-w">+ Upload Image to Page</button>
+          <p class="cap-hint">Select any existing image on the canvas to resize, rotate, replace, or delete it.</p>
+          <div id="mediaList" class="cap-list"></div>
+        </div>
+
+        <!-- Drawer 5: All Elements & Layers -->
+        <div class="drawer-pane" data-drawer="elements">
+          <div class="drawer-head"><span>Page Layers &amp; Elements</span></div>
+          <input id="elementFilterInput" class="cap-input" placeholder="Filter text, vectors, forms..." />
           <div id="elementsTree" class="elements-tree"></div>
+        </div>
+
+        <!-- Drawer 6: Tools (OCR, Crop, Metadata, Raw Stream) -->
+        <div class="drawer-pane" data-drawer="tools">
+          <div class="drawer-head"><span>Pro Tools</span></div>
+          <div class="cap-card">
+            <div class="cap-card-title">Page Actions</div>
+            <div class="cap-btn-pair">
+              <button class="btn-cap-subtle" data-tool-trigger="crop">Crop Page</button>
+              <button id="btnToolRotate90" class="btn-cap-subtle">Rotate 90°</button>
+            </div>
+          </div>
+          <div class="cap-card">
+            <div class="cap-card-title">Offline OCR (Scanned PDF)</div>
+            <div class="cap-btn-pair">
+              <button id="btnOcrSearchable" class="btn-cap-subtle">Make Searchable</button>
+              <button id="btnOcrEditable" class="btn-cap-primary">Make Editable</button>
+            </div>
+          </div>
+          <div class="cap-card">
+            <div class="cap-card-title">Document Metadata</div>
+            <input id="metaTitle" class="cap-input" placeholder="Title" />
+            <input id="metaAuthor" class="cap-input" placeholder="Author" />
+            <input id="metaSubject" class="cap-input" placeholder="Subject" />
+            <input id="metaKeywords" class="cap-input" placeholder="Keywords" />
+            <button id="btnSaveMetadata" class="btn-cap-subtle full-w">Save Metadata</button>
+          </div>
+          <div class="cap-card">
+            <div class="cap-card-title" style="display:flex;justify-content:space-between;align-items:center;">
+              <span>Raw Content Stream</span>
+              <button id="btnLoadRawStream" class="btn-cap-sm">Load</button>
+            </div>
+            <textarea id="rawStreamEditor" class="code-editor" rows="7" spellcheck="false"></textarea>
+            <button id="btnSaveRawStream" class="btn-cap-danger full-w">Apply Stream</button>
+          </div>
         </div>
       </aside>
 
-      <!-- Center Canvas -->
+      <!-- Center CapCut Preview Canvas -->
       <main class="canvas-area" id="canvasArea">
-        <!-- Quick Overlay Filter Bar -->
-        <div class="canvas-subbar">
-          <div class="overlay-filters" id="overlayFilters">
-            <span class="subbar-label">Highlight Boxes:</span>
-            <button class="pill active" data-overlay="all">All</button>
-            <button class="pill" data-overlay="text">Text</button>
-            <button class="pill" data-overlay="image">Images</button>
-            <button class="pill" data-overlay="vector">Vectors</button>
-            <button class="pill" data-overlay="annot">Forms/Annots</button>
-            <button class="pill" data-overlay="none">Clean View</button>
-          </div>
-
-          <div class="draw-style-bar" id="drawStyleBar">
-            <label>Stroke <input id="drawStrokeColor" type="color" value="#2563eb" /></label>
-            <label>Fill <input id="drawFillColor" type="color" value="#fde047" /></label>
-            <label class="inline-check"><input id="drawNoFill" type="checkbox" checked /> No Fill</label>
-            <label>Width <input id="drawStrokeWidth" type="number" min="0.5" max="24" step="0.5" value="2" class="input-num" /></label>
-          </div>
-        </div>
-
         <div class="canvas-scroll" id="canvasScroll">
-          <!-- Empty state dropzone -->
-          <div id="emptyDropzone" class="empty-state">
-            <div class="empty-card">
-              <h2>OmniPDF Studio</h2>
-              <p>Drop any PDF here to remove watermarks and edit every text block, image, vector shape, layer, form field, annotation, and page.</p>
-              <div class="empty-actions">
-                <button id="btnEmptyOpen" class="btn btn-primary">Choose PDF File</button>
-                <button id="btnEmptyDemo" class="btn btn-accent">Try Demo Watermarked PDF</button>
-                <button id="btnEmptyScanned" class="btn">Try Scanned PDF Demo</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Active Page Stage -->
-          <div id="pageStage" class="page-stage hidden">
+          <div id="pageStage" class="page-stage">
             <img id="pageImage" class="page-image" alt="PDF page render" draggable="false" />
             <svg id="overlaySvg" class="overlay-svg" xmlns="http://www.w3.org/2000/svg"></svg>
 
-            <!-- Inline Quick Text Editor Popup -->
+            <!-- Floating Inline Text Editor -->
             <div id="inlineTextBox" class="inline-text-editor hidden">
               <textarea id="inlineTextArea" rows="2"></textarea>
               <div class="inline-text-actions">
-                <button id="btnInlineSave" class="btn btn-sm btn-primary">Apply</button>
-                <button id="btnInlineCancel" class="btn btn-sm">Cancel</button>
+                <button id="btnInlineCancel" class="btn-cap-subtle">Cancel</button>
+                <button id="btnInlineSave" class="btn-cap-primary">Apply</button>
               </div>
             </div>
           </div>
         </div>
-
-        <!-- Floating Status Bar -->
-        <div class="statusbar">
-          <span id="statusMessage">Ready</span>
+        <div class="canvas-status">
+          <span id="statusMessage">Select any element to edit · Double-click text to type</span>
           <span id="statusCoords" class="muted"></span>
         </div>
       </main>
 
-      <!-- Right Dock: Watermark Studio, Inspector, Power Tools -->
-      <aside class="dock dock-right">
-        <div class="dock-tabs">
-          <button class="dock-tab active" data-right-tab="watermarks">Watermarks</button>
-          <button class="dock-tab" data-right-tab="inspector">Inspector</button>
-          <button class="dock-tab" data-right-tab="power">OCR & Stream</button>
+      <!-- Right CapCut Details / Properties Panel -->
+      <aside class="inspector-dock" id="inspectorDock">
+        <div class="drawer-head">
+          <span>Details</span>
+          <button id="btnClearSelection" class="btn-cap-sm hidden">Done</button>
         </div>
-
-        <!-- Tab 1: Watermarks -->
-        <div id="rightTabWatermarks" class="dock-body active">
-          <div class="section-card">
-            <div class="section-header">
-              <strong>Auto Watermark Detector</strong>
-              <button id="btnScanWatermarks" class="btn btn-sm btn-primary">Scan PDF</button>
-            </div>
-            <p class="hint">Detects watermark layers (OCG), Form XObjects, diagonal/faint text, repeated images, stamp annotations, and scanned pages.</p>
-            <div id="watermarkList" class="wm-list"></div>
-            <div class="btn-row">
-              <button id="btnRemoveSelectedWm" class="btn btn-accent btn-sm" disabled>Remove Selected</button>
-              <button id="btnQuickStripWm" class="btn btn-danger btn-sm">Auto-Strip All</button>
-            </div>
-          </div>
-
-          <div class="section-card">
-            <strong>Custom Rule Removal</strong>
-            <div class="form-grid">
-              <label>Text / Regex
-                <input id="wmCustomRegex" class="input input-sm" placeholder="e.g. CONFIDENTIAL|DRAFT" />
-              </label>
-              <label>Scope
-                <select id="wmScopeSelect" class="input input-sm">
-                  <option value="all">All Pages</option>
-                  <option value="current">Current Page Only</option>
-                </select>
-              </label>
-              <label class="inline-check">
-                <input id="wmRuleDiag" type="checkbox" /> Remove diagonal / rotated text
-              </label>
-              <label class="inline-check">
-                <input id="wmRuleAnnots" type="checkbox" /> Remove Watermark &amp; Stamp annots
-              </label>
-              <label class="inline-check">
-                <input id="wmRuleOpacityCheck" type="checkbox" /> Opacity &lt;=
-                <input id="wmRuleOpacityVal" type="number" min="0.05" max="0.99" step="0.05" value="0.75" class="input-num" />
-              </label>
-              <label class="inline-check">
-                <input id="wmRuleLumaCheck" type="checkbox" /> Faint gray/pastel text
-              </label>
-            </div>
-            <button id="btnApplyCustomWm" class="btn btn-sm btn-primary full-w">Apply Custom Rule</button>
-          </div>
-
-          <div class="section-card">
-            <strong>Scanned / Baked-In Cleaner (OpenCV)</strong>
-            <p class="hint">Removes semi-transparent colored stamps or light gray watermarks baked into scanned images, or paint over stubborn logos.</p>
-            <label>Tint Cleanup Strength: <span id="tintStrengthVal">0.55</span>
-              <input id="tintStrengthSlider" type="range" min="0.1" max="0.95" step="0.05" value="0.55" />
-            </label>
-            <div class="btn-row">
-              <button id="btnCleanScannedTint" class="btn btn-sm btn-primary">Clean Tint (Page)</button>
-              <button id="btnCleanScannedAll" class="btn btn-sm">Clean All Pages</button>
-            </div>
-            <hr class="sep" />
-            <div class="btn-row">
-              <button id="btnToggleInpaintTool" class="btn btn-sm">Brush Mask</button>
-              <button id="btnApplyInpaintMask" class="btn btn-sm btn-accent" disabled>Apply Inpaint</button>
-              <button id="btnClearInpaintMask" class="btn btn-sm">Clear</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tab 2: Element Inspector -->
-        <div id="rightTabInspector" class="dock-body">
-          <div id="inspectorContent" class="inspector-panel">
-            <div class="hint">Select any text, image, vector shape, annotation, or form field on the page to edit all properties.</div>
-          </div>
-        </div>
-
-        <!-- Tab 3: OCR, Metadata & Raw Content Stream -->
-        <div id="rightTabPower" class="dock-body">
-          <div class="section-card">
-            <strong>Offline OCR (RapidOCR)</strong>
-            <p class="hint">Recognize text on scanned pages to make them searchable or convert them into editable text blocks.</p>
-            <div class="btn-row">
-              <button id="btnOcrSearchable" class="btn btn-sm btn-primary">Make Searchable</button>
-              <button id="btnOcrEditable" class="btn btn-sm btn-accent">Convert to Editable</button>
-            </div>
-          </div>
-
-          <div class="section-card">
-            <strong>Document Metadata</strong>
-            <div class="form-grid">
-              <label>Title <input id="metaTitle" class="input input-sm" /></label>
-              <label>Author <input id="metaAuthor" class="input input-sm" /></label>
-              <label>Subject <input id="metaSubject" class="input input-sm" /></label>
-              <label>Keywords <input id="metaKeywords" class="input input-sm" /></label>
-            </div>
-            <button id="btnSaveMetadata" class="btn btn-sm btn-primary full-w">Save Metadata</button>
-          </div>
-
-          <div class="section-card">
-            <div class="section-header">
-              <strong>Raw PDF Content Stream</strong>
-              <button id="btnLoadRawStream" class="btn btn-sm">Load</button>
-            </div>
-            <p class="hint">Inspect or edit low-level PDF operators (BT/ET, Tf, Tm, Tj, Do, cm) for the current page.</p>
-            <textarea id="rawStreamEditor" class="code-editor" rows="12" spellcheck="false"></textarea>
-            <button id="btnSaveRawStream" class="btn btn-sm btn-danger full-w">Apply Raw Stream</button>
-          </div>
-        </div>
+        <div id="inspectorContent" class="inspector-body"></div>
       </aside>
     </div>
-  </div>
 
-  <!-- Toast notification -->
+    <!-- Bottom CapCut-Style Page Filmstrip / Timeline -->
+    <footer class="timeline-strip" id="timelineStrip">
+      <div class="timeline-head">
+        <span>Pages Timeline</span>
+        <div class="timeline-actions">
+          <button id="btnInsertBlankPage" class="btn-cap-sm">+ Blank Page</button>
+          <label class="btn-cap-sm file-btn">+ Merge PDF<input id="mergePdfSideInput" type="file" accept=".pdf,application/pdf" hidden /></label>
+        </div>
+      </div>
+      <div id="pageThumbs" class="timeline-cards"></div>
+    </footer>
+  </section>
+
   <div id="toast" class="toast hidden"></div>
-
   <script src="{{ url_for('static', filename='studio.js') }}"></script>
 </body>
 </html>

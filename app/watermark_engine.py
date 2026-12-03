@@ -18,9 +18,9 @@ from app.pdf_inspector import inspect_document, inspect_page
 from app.pdf_utils import apply_matrix, bbox_iou, is_light_or_faint_hex, mat_mul, matrix_angle_deg
 
 WATERMARK_KEYWORDS_RE = re.compile(
-    r"\b(watermark|confidential|draft|sample|copy|do\s*not\s*distribute|do\s*not\s*copy|"
+    r"(?:^|[\W_])(watermark|confidential|draft|sample|copy|do\s*not\s*distribute|do\s*not\s*copy|"
     r"internal\s*use|internal\s*only|preview|watermark\s*text|classified|secret|unofficial|"
-    r"for\s*review|demo|trial|evaluation|unlicensed|void|duplicate|specimen)\b",
+    r"for\s*review|demo|trial|evaluation|unlicensed|void|duplicate|specimen)(?:$|[\W_])",
     re.IGNORECASE,
 )
 
@@ -225,7 +225,7 @@ def detect_watermarks(pdf_path: str) -> dict[str, Any]:
                         {
                             "id": f"wm_ann_{pidx}_{ann['xref']}",
                             "category": "annotation",
-                            "title": f"Annotation ({tname}): {content[:35] or f'Page {pidx + 1}'}",
+                            "title": f"Annotation ({tname}): {content[:30] or 'Untitled'} (p.{pidx + 1})",
                             "detail": "; ".join(reasons),
                             "confidence": round(min(1.0, score), 2),
                             "recommended": score >= 0.6,
@@ -241,7 +241,8 @@ def detect_watermarks(pdf_path: str) -> dict[str, Any]:
                 is_diag = (3.0 < angle < 87.0) or (93.0 < angle < 177.0)
                 is_faint = is_light_or_faint_hex(sp["color"], 0.60)
                 is_huge = sp["size"] >= 28.0
-                is_kw = bool(WATERMARK_KEYWORDS_RE.search(txt))
+                is_short_banner = len(txt) <= 48
+                is_kw = bool(WATERMARK_KEYWORDS_RE.search(txt)) and (is_short_banner or is_diag or is_faint or is_huge)
 
                 score = 0.0
                 reasons = []
@@ -280,7 +281,7 @@ def detect_watermarks(pdf_path: str) -> dict[str, Any]:
                     )
 
                 # Track repeated spans across pages at matching position
-                if page_count >= 2 and len(txt) >= 2:
+                if page_count >= 2 and 2 <= len(txt) <= 48:
                     key = (txt, int(round(sp["bbox"][0] / 8.0)), int(round(sp["bbox"][1] / 8.0)))
                     repeated_text_counter.setdefault(key, []).append((pidx, sp))
 
@@ -293,12 +294,15 @@ def detect_watermarks(pdf_path: str) -> dict[str, Any]:
                 if max_img_area >= p_area * 0.65:
                     scanned_pages.append(pidx)
 
-    # Repeated cross-page text candidates (that weren't already flagged individually)
+    # Repeated cross-page text candidates (short banners/headers/watermarks, not dark body prose)
     for (txt, _, _), occs in repeated_text_counter.items():
         pidxs = sorted(set(p for p, _ in occs))
         if len(pidxs) >= max(2, math.ceil(page_count * 0.5)):
             sample_sp = occs[0][1]
-            if WATERMARK_KEYWORDS_RE.search(txt) or is_light_or_faint_hex(sample_sp["color"], 0.6) or abs(sample_sp["angle"]) > 2:
+            is_faint = is_light_or_faint_hex(sample_sp["color"], 0.6)
+            is_diag = abs(sample_sp["angle"]) > 2
+            is_kw = bool(WATERMARK_KEYWORDS_RE.search(txt)) and (len(txt) <= 45 or is_faint or is_diag or sample_sp["size"] >= 18)
+            if is_kw or is_faint or is_diag:
                 candidates.append(
                     {
                         "id": f"wm_reptxt_{abs(hash(txt)) % 1000000}",
@@ -385,8 +389,11 @@ def _matches_text_rule(
         return True
     if rules.min_text_size is not None and eff_size >= rules.min_text_size:
         return True
+    is_kw_banner = bool(WATERMARK_KEYWORDS_RE.search(stripped)) and len(stripped) <= 44 and (
+        is_diag or ca < 0.9 or is_faint_col or eff_size >= 18.0 or stripped.isupper()
+    )
     if rules.remove_all_faint_or_diag and (
-        is_diag or ca < 0.82 or (is_light_or_faint_hex(hex_col, 0.65) and eff_size >= 18) or WATERMARK_KEYWORDS_RE.search(stripped)
+        is_diag or ca < 0.82 or (is_light_or_faint_hex(hex_col, 0.65) and eff_size >= 18) or is_kw_banner
     ):
         return True
     if rules.remove_region_pdf_rects:
