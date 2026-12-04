@@ -41,11 +41,15 @@ def _launch_app_window(url: str) -> None:
 
 
 def main() -> None:
+    default_host = os.environ.get("HOST", "127.0.0.1")
+    default_port = int(os.environ.get("PORT", "5055"))
+    env_no_browser = bool(os.environ.get("PORT") or os.environ.get("OMNIPDF_NO_BROWSER") == "1")
+
     parser = argparse.ArgumentParser(description="OmniPDF Studio — Full PDF Editor & Watermark Remover")
     parser.add_argument("pdf", nargs="?", default=None, help="Optional PDF file to open on startup")
-    parser.add_argument("--host", default="127.0.0.1", help="Host address (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=5055, help="Port number (default: 5055)")
-    parser.add_argument("--no-browser", action="store_true", help="Start server without launching window")
+    parser.add_argument("--host", default=default_host, help="Host address (default: 127.0.0.1 or $HOST)")
+    parser.add_argument("--port", type=int, default=default_port, help="Port number (default: 5055 or $PORT)")
+    parser.add_argument("--no-browser", action="store_true", default=env_no_browser, help="Start server without launching window")
     args = parser.parse_args()
 
     port = _find_free_port(args.port)

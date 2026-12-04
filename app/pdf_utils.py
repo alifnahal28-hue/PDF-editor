@@ -61,6 +61,31 @@ WINDOWS_FONT_CANDIDATES: dict[str, list[str]] = {
     "cobi": ["courbi.ttf", "consolaz.ttf"],
 }
 
+UNIX_FONT_CANDIDATES: dict[str, list[str]] = {
+    "helv": ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf", "Helvetica.ttc"],
+    "hebo": ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf"],
+    "heit": ["DejaVuSans-Oblique.ttf", "LiberationSans-Italic.ttf", "FreeSansOblique.ttf"],
+    "hebi": ["DejaVuSans-BoldOblique.ttf", "LiberationSans-BoldItalic.ttf", "FreeSansBoldOblique.ttf"],
+    "tiro": ["DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "FreeSerif.ttf", "Times.ttc"],
+    "tibo": ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf", "FreeSerifBold.ttf"],
+    "tiit": ["DejaVuSerif-Italic.ttf", "LiberationSerif-Italic.ttf", "FreeSerifItalic.ttf"],
+    "tibi": ["DejaVuSerif-BoldItalic.ttf", "LiberationSerif-BoldItalic.ttf", "FreeSerifBoldItalic.ttf"],
+    "cour": ["DejaVuSansMono.ttf", "LiberationMono-Regular.ttf", "FreeMono.ttf"],
+    "cobo": ["DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf", "FreeMonoBold.ttf"],
+    "coit": ["DejaVuSansMono-Oblique.ttf", "LiberationMono-Italic.ttf", "FreeMonoOblique.ttf"],
+    "cobi": ["DejaVuSansMono-BoldOblique.ttf", "LiberationMono-BoldItalic.ttf", "FreeMonoBoldOblique.ttf"],
+}
+
+_LINUX_FONT_DIRS = (
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/truetype/liberation",
+    "/usr/share/fonts/truetype/freefont",
+    "/usr/share/fonts/truetype",
+    "/usr/share/fonts",
+    "/System/Library/Fonts",
+    "/Library/Fonts",
+)
+
 
 def int_color_to_hex(color_int: int | None) -> str:
     """Convert PyMuPDF integer RGB color to #RRGGBB hex string."""
@@ -131,14 +156,26 @@ def resolve_font_spec(font_family: str | None, bold: bool = False, italic: bool 
     else:
         code = "hebi" if (bold and italic) else "hebo" if bold else "heit" if italic else "helv"
 
-    # Look up a matching Windows TTF font when available for broader Unicode glyph support.
-    fonts_dir = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts")
+    # Look up a matching OS TTF font when available for broader Unicode glyph support.
     ttf_path = None
-    for candidate in WINDOWS_FONT_CANDIDATES.get(code, []):
-        path = os.path.join(fonts_dir, candidate)
-        if os.path.isfile(path):
-            ttf_path = path
-            break
+    win_fonts_dir = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts")
+    if os.path.isdir(win_fonts_dir):
+        for candidate in WINDOWS_FONT_CANDIDATES.get(code, []):
+            path = os.path.join(win_fonts_dir, candidate)
+            if os.path.isfile(path):
+                ttf_path = path
+                break
+    if ttf_path is None:
+        for fdir in _LINUX_FONT_DIRS:
+            if not os.path.isdir(fdir):
+                continue
+            for candidate in UNIX_FONT_CANDIDATES.get(code, []):
+                path = os.path.join(fdir, candidate)
+                if os.path.isfile(path):
+                    ttf_path = path
+                    break
+            if ttf_path is not None:
+                break
     return code, ttf_path
 
 

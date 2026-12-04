@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniPDF — CapCut-Style PDF Studio &amp; Watermark Remover</title>
+  <title>OmniPDF v{{ app_version }} — Canva-Style PDF Editor &amp; Watermark Studio</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
 </head>
-<body data-initial-session="{{ initial_session_id }}">
+<body data-initial-session="{{ initial_session_id }}" data-app-version="{{ app_version }}">
   <!-- Thin Top Loading Indicator -->
   <div id="topProgress" class="top-progress hidden"></div>
 
@@ -14,75 +14,109 @@
   <input id="openPdfInput" type="file" accept=".pdf,application/pdf" hidden />
   <input id="addImageInput" type="file" accept="image/*" hidden />
   <input id="replaceImageInput" type="file" accept="image/*" hidden />
-  <input id="mergePdfInput" type="file" accept=".pdf,application/pdf" hidden />
 
   <!-- =========================================================
-       VIEW 1: CAPCUT-STYLE START MENU (RECENT FILES + UPLOAD)
+       VIEW 1: CANVA-STYLE HOME & RECENT DESIGNS
        ========================================================= -->
   <section id="startScreen" class="start-screen">
     <aside class="start-sidebar">
       <div class="start-brand">
-        <div class="cap-badge">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+        <div class="canva-logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
-            <path d="M9 14l2 2 4-4"/>
+            <path d="M9 15l2 2 4-4"/>
           </svg>
         </div>
-        <div>
-          <div class="brand-title">OmniPDF</div>
-          <div class="brand-tag">Studio Editor</div>
+        <div class="brand-copy">
+          <div class="brand-title">OmniPDF <span class="ver-pill">v{{ app_version }}</span></div>
+          <div class="brand-tag">PDF Design Studio</div>
         </div>
       </div>
 
-      <nav class="start-nav">
+      <button class="btn-canva-primary btn-create-design" id="btnStartUploadSide">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Create / Upload PDF
+      </button>
+
+      <nav class="start-nav" aria-label="Home Navigation">
         <button class="start-nav-item active" id="navStartHome">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-          Projects
-        </button>
-        <button class="start-nav-item" id="btnStartUploadSide">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          Upload PDF
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          Home &amp; Projects
         </button>
         <button class="start-nav-item" id="btnStartBlankSide">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="9" y1="12" x2="15" y2="12"/></svg>
-          New Blank PDF
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="9" y1="12" x2="15" y2="12"/></svg>
+          Blank Document
+        </button>
+        <button class="start-nav-item" id="btnStartDemoVector">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg>
+          Watermarked Demo
+        </button>
+        <button class="start-nav-item" id="btnStartDemoScanned">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h7M7 16h10"/></svg>
+          Scanned OCR Demo
         </button>
       </nav>
 
       <div class="start-side-footer">
-        <div class="side-section-label">Try Interactive Demos</div>
-        <button class="demo-pill-btn" id="btnStartDemoVector">Watermarked Report Demo</button>
-        <button class="demo-pill-btn" id="btnStartDemoScanned">Scanned Stamp Demo</button>
+        <div class="privacy-card">
+          <div class="privacy-title">Private Local Studio</div>
+          <p>Your PDFs stay in local storage with instant thumbnails and full Undo/Redo history.</p>
+        </div>
       </div>
     </aside>
 
     <main class="start-main">
-      <!-- Hero Upload / Create Card -->
+      <!-- Hero Banner -->
       <div id="startDropCard" class="hero-create-card">
         <div class="hero-left">
-          <div class="hero-eyebrow">Fast · Local · Every PDF Element Editable</div>
-          <h1>Create or Edit a PDF Project</h1>
-          <p>Drop a PDF file here to remove watermarks cleanly and edit text, images, shapes, layers, forms, and pages.</p>
+          <div class="hero-eyebrow">OmniPDF Studio v{{ app_version }} · Intuitive PDF Editing</div>
+          <h1>What will you edit today?</h1>
+          <p>Drop any PDF here to remove watermarks cleanly, edit text inline, swap images, draw shapes, run offline OCR, and organize pages.</p>
           <div class="hero-cta-row">
-            <button id="btnHeroUpload" class="btn-cap-primary">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <button id="btnHeroUpload" class="btn-hero-white">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
               Upload PDF File
             </button>
-            <button id="btnHeroBlank" class="btn-cap-ghost">Blank Document</button>
-            <button id="btnHeroDemo" class="btn-cap-ghost">Try Sample PDF</button>
+            <button id="btnHeroBlank" class="btn-hero-glass">Blank Document</button>
+            <button id="btnHeroDemo" class="btn-hero-glass">Try Sample PDF</button>
           </div>
         </div>
         <div class="hero-drop-visual">
-          <div class="drop-orbit">
-            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8">
+          <div class="drop-orbit" role="button" tabindex="0" aria-label="Drop or click to upload PDF">
+            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
               <polyline points="14 2 14 8 20 8"/>
               <path d="M12 18v-6"/><path d="M9 15l3-3 3 3"/>
             </svg>
             <span>Drop PDF here</span>
+            <small>or click to browse</small>
           </div>
         </div>
+      </div>
+
+      <!-- Quick Start Shortcuts -->
+      <div class="quick-actions-strip" aria-label="Quick Workflows">
+        <button class="quick-chip" data-home-rail="watermark">
+          <span class="chip-dot chip-violet"></span>
+          Remove Watermarks
+        </button>
+        <button class="quick-chip" data-home-rail="text">
+          <span class="chip-dot chip-teal"></span>
+          Edit PDF Text
+        </button>
+        <button class="quick-chip" data-home-rail="media">
+          <span class="chip-dot chip-amber"></span>
+          Edit Images &amp; Logos
+        </button>
+        <button class="quick-chip" data-home-rail="draw">
+          <span class="chip-dot chip-rose"></span>
+          Annotate &amp; Redact
+        </button>
+        <button class="quick-chip" data-home-rail="tools">
+          <span class="chip-dot chip-emerald"></span>
+          OCR &amp; Page Tools
+        </button>
       </div>
 
       <!-- Recent Projects Section -->
@@ -92,7 +126,10 @@
           <span id="recentCountBadge" class="count-badge">0</span>
         </div>
         <div class="recent-controls">
-          <input id="recentSearchInput" class="cap-input search-input" placeholder="Search previous files..." />
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="recentSearchInput" class="canva-input search-input" placeholder="Search recent PDFs..." />
+          </div>
         </div>
       </div>
 
@@ -101,267 +138,359 @@
   </section>
 
   <!-- =========================================================
-       VIEW 2: CAPCUT-STYLE STUDIO WORKSPACE
+       VIEW 2: CANVA-STYLE STUDIO WORKSPACE
        ========================================================= -->
   <section id="studioScreen" class="studio-shell hidden">
-    <!-- Top Header -->
+    <!-- Signature Canva Gradient Top Header -->
     <header class="studio-topbar">
       <div class="top-left">
-        <button id="btnBackHome" class="btn-cap-icon-text" title="Back to Projects Start Menu">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          Projects
+        <button id="btnBackHome" class="btn-top-glass" title="Back to Home &amp; Recent Projects">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Home</span>
         </button>
-        <button id="btnTopUpload" class="btn-cap-subtle" title="Open another PDF">Open PDF</button>
-        <div class="doc-pill" id="docNamePill" title="Click to rename project">
-          <span id="docTitleText">document.pdf</span>
-        </div>
+        <button id="btnTopUpload" class="btn-top-glass" title="Upload another PDF">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Open PDF</span>
+        </button>
+
+        <div class="top-divider"></div>
+
         <div class="undo-redo-group">
-          <button id="btnUndo" class="btn-cap-icon" disabled title="Undo (Ctrl+Z)">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          <button id="btnUndo" class="btn-top-icon" disabled title="Undo (Ctrl+Z)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
           </button>
-          <button id="btnRedo" class="btn-cap-icon" disabled title="Redo (Ctrl+Y)">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+          <button id="btnRedo" class="btn-top-icon" disabled title="Redo (Ctrl+Y)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
           </button>
         </div>
+
+        <span id="saveStatusPill" class="save-status-pill" title="All edits are saved locally">Saved</span>
       </div>
 
       <div class="top-center">
-        <span id="pageCounterLabel" class="page-counter">Page 1 / 1</span>
-        <div class="zoom-pill">
-          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out">-</button>
-          <span id="zoomLabel">100%</span>
-          <button id="btnZoomIn" class="zoom-btn" title="Zoom In">+</button>
-          <button id="btnZoomFit" class="zoom-btn zoom-fit" title="Fit Canvas">Fit</button>
+        <div class="doc-pill" id="docNamePill" title="Click to rename document">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          <span id="docTitleText">document.pdf</span>
+          <input id="docTitleInlineInput" class="doc-title-inline hidden" type="text" aria-label="Rename document" />
         </div>
       </div>
 
       <div class="top-right">
-        <button id="btnToggleBoxes" class="btn-cap-subtle" title="Toggle always-visible bounding boxes">
-          Show Boxes
+        <button id="btnToggleBoxes" class="btn-top-glass" title="Always show editable element outlines">
+          Outlines
         </button>
-        <button id="btnExportPdf" class="btn-cap-primary">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <button id="btnToggleInspector" class="btn-top-glass active" title="Toggle right Properties panel">
+          Properties
+        </button>
+        <button id="btnExportPdf" class="btn-top-white">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           Export PDF
         </button>
       </div>
     </header>
 
-    <!-- Studio Body: Icon Rail + Drawer + Center Player + Right Details -->
+    <!-- Studio Body: Dark Canva Rail + White Panel + Center Canvas + Right Properties -->
     <div class="studio-main-grid" id="studioMainGrid">
-      <!-- CapCut Left Icon Rail -->
-      <nav class="icon-rail" id="iconRail">
+      <!-- Left Icon Rail -->
+      <nav class="icon-rail" id="iconRail" aria-label="Editor Tools">
         <button class="rail-btn active" data-rail="watermark" title="Remove Watermarks">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg>
-          <span>Watermark</span>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg>
+          <span>Clean</span>
         </button>
         <button class="rail-btn" data-rail="text" title="Add &amp; Edit Text">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
           <span>Text</span>
         </button>
-        <button class="rail-btn" data-rail="draw" title="Draw Shapes, Pen, Highlight &amp; Redact">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-          <span>Draw</span>
+        <button class="rail-btn" data-rail="draw" title="Shapes, Pen, Highlight &amp; Redact">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1.5"/><circle cx="17" cy="7" r="4"/><path d="M12 13l8 8H4l8-8z"/></svg>
+          <span>Elements</span>
         </button>
-        <button class="rail-btn" data-rail="media" title="Images &amp; Logos">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-          <span>Media</span>
+        <button class="rail-btn" data-rail="media" title="Upload &amp; Manage Images">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Uploads</span>
         </button>
         <button class="rail-btn" data-rail="elements" title="All Page Elements &amp; Layers">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span>Layers</span>
         </button>
-        <button class="rail-btn" data-rail="tools" title="OCR, Crop, Metadata &amp; Stream">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.41-1.51 1z"/></svg>
+        <button class="rail-btn" data-rail="tools" title="Crop, OCR, Metadata &amp; Stream">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
           <span>Tools</span>
         </button>
       </nav>
 
-      <!-- Left Contextual Drawer -->
+      <!-- White Left Contextual Panel -->
       <aside class="tool-drawer" id="toolDrawer">
-        <!-- Drawer 1: Watermarks -->
+        <button id="btnCollapseDrawer" class="drawer-collapse-tab" title="Collapse/Expand sidebar" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+
+        <!-- Drawer 1: Watermark Cleaner -->
         <div class="drawer-pane active" data-drawer="watermark">
           <div class="drawer-head">
             <span>Watermark Remover</span>
-            <button id="btnScanWatermarks" class="btn-cap-sm">Scan</button>
+            <button id="btnScanWatermarks" class="btn-canva-sm">Re-scan</button>
           </div>
 
-          <button id="btnQuickStripWm" class="btn-cap-primary full-w">1-Click Auto Remove</button>
+          <button id="btnQuickStripWm" class="btn-canva-primary full-w">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.9 4.5L18.5 9l-4.6 1.5L12 15l-1.9-4.5L5.5 9l4.6-1.5L12 3z"/></svg>
+            1-Click Auto Remove
+          </button>
+          <p class="canva-hint">Detects watermark layers, diagonal stamps, overlays, and faint text safely.</p>
 
           <div id="watermarkList" class="wm-list"></div>
-          <button id="btnRemoveSelectedWm" class="btn-cap-subtle full-w" disabled>Remove Checked</button>
+          <button id="btnRemoveSelectedWm" class="btn-canva-subtle full-w" disabled>Remove Checked Items</button>
 
-          <div class="cap-card">
-            <div class="cap-card-title">Custom Filter</div>
-            <input id="wmCustomRegex" class="cap-input" placeholder="Match text (e.g. DRAFT)" />
-            <div class="cap-row-2">
-              <select id="wmScopeSelect" class="cap-input">
+          <div class="canva-card">
+            <div class="canva-card-title">Custom Filter</div>
+            <input id="wmCustomRegex" class="canva-input" placeholder="Match text or regex (e.g. DRAFT)" />
+            <div class="canva-row-2">
+              <select id="wmScopeSelect" class="canva-input">
                 <option value="all">All Pages</option>
                 <option value="current">This Page</option>
               </select>
-              <label class="cap-check"><input id="wmRuleDiag" type="checkbox" /> Diagonal</label>
+              <label class="canva-check"><input id="wmRuleDiag" type="checkbox" /> Diagonal</label>
             </div>
-            <div class="cap-row-2">
-              <label class="cap-check"><input id="wmRuleAnnots" type="checkbox" /> Stamps</label>
-              <label class="cap-check"><input id="wmRuleLumaCheck" type="checkbox" /> Faint Gray</label>
+            <div class="canva-row-2">
+              <label class="canva-check"><input id="wmRuleAnnots" type="checkbox" /> Stamps</label>
+              <label class="canva-check"><input id="wmRuleLumaCheck" type="checkbox" /> Faint Gray</label>
             </div>
-            <label class="cap-check">
-              <input id="wmRuleOpacityCheck" type="checkbox" /> Opacity &lt;=
-              <input id="wmRuleOpacityVal" type="number" min="0.05" max="0.99" step="0.05" value="0.75" class="cap-num" />
+            <label class="canva-check">
+              <input id="wmRuleOpacityCheck" type="checkbox" /> Opacity &le;
+              <input id="wmRuleOpacityVal" type="number" min="0.05" max="0.99" step="0.05" value="0.75" class="canva-num" />
             </label>
-            <button id="btnApplyCustomWm" class="btn-cap-subtle full-w">Apply Filter</button>
+            <button id="btnApplyCustomWm" class="btn-canva-subtle full-w">Apply Custom Filter</button>
           </div>
 
-          <div class="cap-card">
-            <div class="cap-card-title">Scanned / Baked-In Cleaner</div>
-            <label class="cap-slider-label">Strength <span id="tintStrengthVal">0.55</span>
-              <input id="tintStrengthSlider" type="range" min="0.1" max="0.95" step="0.05" value="0.55" />
+          <div class="canva-card">
+            <div class="canva-card-title">Scanned / Baked-In Cleaner</div>
+            <label class="canva-slider-label">
+              <span>Cleanup Strength</span>
+              <strong id="tintStrengthVal">0.55</strong>
             </label>
-            <div class="cap-btn-pair">
-              <button id="btnCleanScannedTint" class="btn-cap-subtle">Clean Page</button>
-              <button id="btnCleanScannedAll" class="btn-cap-subtle">All Pages</button>
+            <input id="tintStrengthSlider" class="canva-range" type="range" min="0.1" max="0.95" step="0.05" value="0.55" />
+            <div class="canva-btn-pair">
+              <button id="btnCleanScannedTint" class="btn-canva-subtle">Clean Page</button>
+              <button id="btnCleanScannedAll" class="btn-canva-subtle">All Pages</button>
             </div>
-            <div class="cap-btn-pair">
-              <button id="btnToggleInpaintTool" class="btn-cap-subtle">Brush Eraser</button>
-              <button id="btnApplyInpaintMask" class="btn-cap-primary" disabled>Apply</button>
-              <button id="btnClearInpaintMask" class="btn-cap-icon" title="Clear Brush">x</button>
+            <div class="canva-btn-pair">
+              <button id="btnToggleInpaintTool" class="btn-canva-subtle">Brush Eraser</button>
+              <button id="btnApplyInpaintMask" class="btn-canva-primary" disabled>Apply</button>
+              <button id="btnClearInpaintMask" class="btn-canva-icon-sm" title="Clear Brush Strokes">✕</button>
             </div>
           </div>
         </div>
 
-        <!-- Drawer 2: Text -->
+        <!-- Drawer 2: Canva-Style Text Panel -->
         <div class="drawer-pane" data-drawer="text">
-          <div class="drawer-head"><span>Text Editor</span></div>
-          <button id="btnModeAddText" class="btn-cap-primary full-w">+ Click Page to Add Text</button>
-          <p class="cap-hint">Tip: Double-click any text directly on the PDF page to edit it inline, or drag to move.</p>
-          <div class="cap-card">
-            <div class="cap-card-title">Quick Text Defaults</div>
-            <label class="cap-label">Default Color <input id="defaultTextColor" type="color" value="#111827" /></label>
-            <label class="cap-label">Default Size (pt) <input id="defaultTextSize" type="number" class="cap-input" value="14" min="6" max="96" /></label>
+          <div class="drawer-head"><span>Text</span></div>
+          <button id="btnAddTextImmediate" class="btn-canva-primary full-w">Add a text box</button>
+          <button id="btnModeAddText" class="btn-canva-subtle full-w">Click page to place text</button>
+
+          <div class="section-subhead">Default text styles</div>
+          <div class="text-presets">
+            <button class="text-preset-card preset-h1" data-preset="heading">Add a heading</button>
+            <button class="text-preset-card preset-h2" data-preset="subheading">Add a subheading</button>
+            <button class="text-preset-card preset-body" data-preset="body">Add a little bit of body text</button>
           </div>
+
+          <div class="canva-card">
+            <div class="canva-card-title">New Text Defaults</div>
+            <div class="canva-row-2">
+              <label class="canva-label">Color <input id="defaultTextColor" type="color" value="#111827" /></label>
+              <label class="canva-label">Size (pt) <input id="defaultTextSize" type="number" class="canva-input" value="14" min="6" max="96" /></label>
+            </div>
+          </div>
+          <p class="canva-hint">Double-click any text on the page to edit directly, or drag to reposition.</p>
         </div>
 
-        <!-- Drawer 3: Draw & Shapes -->
+        <!-- Drawer 3: Elements & Drawing -->
         <div class="drawer-pane" data-drawer="draw">
-          <div class="drawer-head"><span>Draw &amp; Annotate</span></div>
+          <div class="drawer-head"><span>Elements &amp; Markup</span></div>
           <div class="tool-grid">
-            <button class="tool-tile active" data-tool="select">Select</button>
-            <button class="tool-tile" data-tool="rect">Rectangle</button>
-            <button class="tool-tile" data-tool="circle">Circle</button>
-            <button class="tool-tile" data-tool="arrow">Arrow</button>
-            <button class="tool-tile" data-tool="ink">Free Pen</button>
-            <button class="tool-tile" data-tool="highlight">Highlight</button>
-            <button class="tool-tile" data-tool="redact">Redact Box</button>
-            <button class="tool-tile" data-tool="inpaint">Inpaint</button>
+            <button class="tool-tile active" data-tool="select">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-7 1-3 7-4-17z"/></svg>
+              <span>Select</span>
+            </button>
+            <button class="tool-tile" data-tool="rect">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="2"/></svg>
+              <span>Rectangle</span>
+            </button>
+            <button class="tool-tile" data-tool="circle">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>
+              <span>Circle</span>
+            </button>
+            <button class="tool-tile" data-tool="arrow">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="9 5 19 5 19 15"/></svg>
+              <span>Arrow</span>
+            </button>
+            <button class="tool-tile" data-tool="ink">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+              <span>Free Draw</span>
+            </button>
+            <button class="tool-tile" data-tool="highlight">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+              <span>Highlight</span>
+            </button>
+            <button class="tool-tile" data-tool="redact">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="1.5" fill="currentColor" fill-opacity="0.25"/><line x1="4" y1="6" x2="20" y2="18"/></svg>
+              <span>Redact</span>
+            </button>
+            <button class="tool-tile" data-tool="inpaint">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20H7L3 16a1 1 0 0 1 0-1.4l9.6-9.6a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L14.4 20"/></svg>
+              <span>Brush Erase</span>
+            </button>
           </div>
-          <div class="cap-card">
-            <div class="cap-card-title">Brush &amp; Shape Style</div>
-            <div class="cap-row-2">
-              <label class="cap-label">Stroke <input id="drawStrokeColor" type="color" value="#00d2ff" /></label>
-              <label class="cap-label">Fill <input id="drawFillColor" type="color" value="#fde047" /></label>
+
+          <button id="btnQuickAddNote" class="btn-canva-subtle full-w">+ Add Sticky Note</button>
+
+          <div class="canva-card">
+            <div class="canva-card-title">Shape &amp; Stroke Style</div>
+            <div class="canva-row-2">
+              <label class="canva-label">Stroke <input id="drawStrokeColor" type="color" value="#7d2ae8" /></label>
+              <label class="canva-label">Fill <input id="drawFillColor" type="color" value="#fde047" /></label>
             </div>
-            <div class="cap-row-2">
-              <label class="cap-check"><input id="drawNoFill" type="checkbox" checked /> No Fill</label>
-              <label class="cap-label">Width <input id="drawStrokeWidth" type="number" min="0.5" max="24" step="0.5" value="2" class="cap-num" /></label>
+            <div class="canva-row-2">
+              <label class="canva-check"><input id="drawNoFill" type="checkbox" checked /> No Fill</label>
+              <label class="canva-label">Width <input id="drawStrokeWidth" type="number" min="0.5" max="24" step="0.5" value="2" class="canva-num" /></label>
             </div>
           </div>
         </div>
 
-        <!-- Drawer 4: Media / Images -->
+        <!-- Drawer 4: Uploads / Media -->
         <div class="drawer-pane" data-drawer="media">
-          <div class="drawer-head"><span>Images &amp; Logos</span></div>
-          <button id="btnAddImageTool" class="btn-cap-primary full-w">+ Upload Image to Page</button>
-          <p class="cap-hint">Select any existing image on the canvas to resize, rotate, replace, or delete it.</p>
-          <div id="mediaList" class="cap-list"></div>
+          <div class="drawer-head"><span>Uploads &amp; Images</span></div>
+          <button id="btnAddImageTool" class="btn-canva-primary full-w">Upload image</button>
+          <p class="canva-hint">Upload an image and click or drag on the page to place it, or select an existing image below.</p>
+          <div id="mediaList" class="media-gallery"></div>
         </div>
 
-        <!-- Drawer 5: All Elements & Layers -->
+        <!-- Drawer 5: Layers & Page Elements -->
         <div class="drawer-pane" data-drawer="elements">
-          <div class="drawer-head"><span>Page Layers &amp; Elements</span></div>
-          <input id="elementFilterInput" class="cap-input" placeholder="Filter text, vectors, forms..." />
+          <div class="drawer-head"><span>Layers &amp; Elements</span></div>
+          <input id="elementFilterInput" class="canva-input" placeholder="Filter text, images, shapes..." />
           <div id="elementsTree" class="elements-tree"></div>
         </div>
 
-        <!-- Drawer 6: Tools (OCR, Crop, Metadata, Raw Stream) -->
+        <!-- Drawer 6: Pro Tools -->
         <div class="drawer-pane" data-drawer="tools">
-          <div class="drawer-head"><span>Pro Tools</span></div>
-          <div class="cap-card">
-            <div class="cap-card-title">Page Actions</div>
-            <div class="cap-btn-pair">
-              <button class="btn-cap-subtle" data-tool-trigger="crop">Crop Page</button>
-              <button id="btnToolRotate90" class="btn-cap-subtle">Rotate 90°</button>
+          <div class="drawer-head"><span>PDF Tools</span></div>
+          <div class="canva-card">
+            <div class="canva-card-title">Page Actions</div>
+            <div class="canva-btn-pair">
+              <button class="btn-canva-subtle" data-tool-trigger="crop">Crop Page</button>
+              <button id="btnToolRotate90" class="btn-canva-subtle">Rotate 90°</button>
+            </div>
+            <button id="btnExtractCurrentPage" class="btn-canva-subtle full-w">Export Current Page Only</button>
+          </div>
+          <div class="canva-card">
+            <div class="canva-card-title">Offline OCR (Scanned PDFs)</div>
+            <p class="canva-hint">Recognize scanned text offline so you can search or edit it.</p>
+            <div class="canva-btn-pair">
+              <button id="btnOcrSearchable" class="btn-canva-subtle">Searchable</button>
+              <button id="btnOcrEditable" class="btn-canva-primary">Make Editable</button>
             </div>
           </div>
-          <div class="cap-card">
-            <div class="cap-card-title">Offline OCR (Scanned PDF)</div>
-            <div class="cap-btn-pair">
-              <button id="btnOcrSearchable" class="btn-cap-subtle">Make Searchable</button>
-              <button id="btnOcrEditable" class="btn-cap-primary">Make Editable</button>
+          <div class="canva-card">
+            <div class="canva-card-title">Document Metadata</div>
+            <input id="metaTitle" class="canva-input" placeholder="Title" />
+            <input id="metaAuthor" class="canva-input" placeholder="Author" />
+            <input id="metaSubject" class="canva-input" placeholder="Subject" />
+            <input id="metaKeywords" class="canva-input" placeholder="Keywords" />
+            <button id="btnSaveMetadata" class="btn-canva-subtle full-w">Save Metadata</button>
+          </div>
+          <details class="canva-card advanced-details">
+            <summary class="canva-card-title">Advanced: Raw PDF Stream</summary>
+            <div class="advanced-body">
+              <button id="btnLoadRawStream" class="btn-canva-sm full-w">Load Current Page Stream</button>
+              <textarea id="rawStreamEditor" class="code-editor" rows="7" spellcheck="false" placeholder="Click Load Current Page Stream..."></textarea>
+              <button id="btnSaveRawStream" class="btn-canva-danger full-w">Apply Raw Stream</button>
             </div>
-          </div>
-          <div class="cap-card">
-            <div class="cap-card-title">Document Metadata</div>
-            <input id="metaTitle" class="cap-input" placeholder="Title" />
-            <input id="metaAuthor" class="cap-input" placeholder="Author" />
-            <input id="metaSubject" class="cap-input" placeholder="Subject" />
-            <input id="metaKeywords" class="cap-input" placeholder="Keywords" />
-            <button id="btnSaveMetadata" class="btn-cap-subtle full-w">Save Metadata</button>
-          </div>
-          <div class="cap-card">
-            <div class="cap-card-title" style="display:flex;justify-content:space-between;align-items:center;">
-              <span>Raw Content Stream</span>
-              <button id="btnLoadRawStream" class="btn-cap-sm">Load</button>
-            </div>
-            <textarea id="rawStreamEditor" class="code-editor" rows="7" spellcheck="false"></textarea>
-            <button id="btnSaveRawStream" class="btn-cap-danger full-w">Apply Stream</button>
-          </div>
+          </details>
         </div>
       </aside>
 
-      <!-- Center CapCut Preview Canvas -->
+      <!-- Center Canva Workspace -->
       <main class="canvas-area" id="canvasArea">
+        <!-- Contextual Canva Top Toolbar -->
+        <div id="contextToolbar" class="context-toolbar"></div>
+
         <div class="canvas-scroll" id="canvasScroll">
           <div id="pageStage" class="page-stage">
-            <img id="pageImage" class="page-image" alt="PDF page render" draggable="false" />
+            <img id="pageImage" class="page-image" alt="PDF page preview" draggable="false" />
             <svg id="overlaySvg" class="overlay-svg" xmlns="http://www.w3.org/2000/svg"></svg>
 
             <!-- Floating Inline Text Editor -->
             <div id="inlineTextBox" class="inline-text-editor hidden">
               <textarea id="inlineTextArea" rows="2"></textarea>
               <div class="inline-text-actions">
-                <button id="btnInlineCancel" class="btn-cap-subtle">Cancel</button>
-                <button id="btnInlineSave" class="btn-cap-primary">Apply</button>
+                <span class="inline-shortcut-hint">Ctrl+Enter to apply</span>
+                <button id="btnInlineCancel" class="btn-canva-subtle">Cancel</button>
+                <button id="btnInlineSave" class="btn-canva-primary">Apply</button>
               </div>
             </div>
           </div>
         </div>
+
         <div class="canvas-status">
-          <span id="statusMessage">Select any element to edit · Double-click text to type</span>
+          <span id="statusMessage">Click any element to edit · Double-click text to type</span>
           <span id="statusCoords" class="muted"></span>
         </div>
       </main>
 
-      <!-- Right CapCut Details / Properties Panel -->
+      <!-- Right Collapsible Properties Panel -->
       <aside class="inspector-dock" id="inspectorDock">
         <div class="drawer-head">
-          <span>Details</span>
-          <button id="btnClearSelection" class="btn-cap-sm hidden">Done</button>
+          <span>Properties</span>
+          <button id="btnClearSelection" class="btn-canva-sm hidden">Deselect</button>
         </div>
         <div id="inspectorContent" class="inspector-body"></div>
       </aside>
     </div>
 
-    <!-- Bottom CapCut-Style Page Filmstrip / Timeline -->
+    <!-- Bottom Canva-Style Pages Strip & Zoom Bar -->
     <footer class="timeline-strip" id="timelineStrip">
-      <div class="timeline-head">
-        <span>Pages Timeline</span>
-        <div class="timeline-actions">
-          <button id="btnInsertBlankPage" class="btn-cap-sm">+ Blank Page</button>
-          <label class="btn-cap-sm file-btn">+ Merge PDF<input id="mergePdfSideInput" type="file" accept=".pdf,application/pdf" hidden /></label>
+      <div class="timeline-left">
+        <div class="timeline-controls-col">
+          <span class="tl-label">Pages</span>
+          <div class="timeline-actions">
+            <button id="btnInsertBlankPage" class="btn-canva-sm" title="Insert blank page">+ Page</button>
+            <label class="btn-canva-sm file-btn" title="Merge another PDF">+ Merge<input id="mergePdfSideInput" type="file" accept=".pdf,application/pdf" hidden /></label>
+          </div>
+        </div>
+        <div id="pageThumbs" class="timeline-cards"></div>
+      </div>
+
+      <div class="timeline-zoom-bar">
+        <span id="pageCounterLabel" class="page-counter">Page 1 / 1</span>
+        <div class="zoom-pill">
+          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out">-</button>
+          <span id="zoomLabel">100%</span>
+          <button id="btnZoomIn" class="zoom-btn" title="Zoom In">+</button>
+          <button id="btnZoomFit" class="zoom-btn zoom-fit" title="Fit to Window">Fit</button>
         </div>
       </div>
-      <div id="pageThumbs" class="timeline-cards"></div>
     </footer>
   </section>
+
+  <!-- Friendly In-App Modal (Replaces browser prompt()) -->
+  <div id="appModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="appModalTitle">Dialog</h3>
+        <button id="btnModalClose" class="btn-canva-icon-sm" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <label id="appModalLabel" class="canva-label" for="appModalInput"></label>
+        <input id="appModalInput" class="canva-input" type="text" />
+        <textarea id="appModalTextarea" class="canva-input hidden" rows="3"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="btnModalCancel" class="btn-canva-subtle">Cancel</button>
+        <button id="btnModalConfirm" class="btn-canva-primary">Save</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
   <script src="{{ url_for('static', filename='studio.js') }}"></script>

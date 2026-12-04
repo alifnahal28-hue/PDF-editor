@@ -1,7 +1,7 @@
 [project]
 name = "omnipdf-studio"
-version = "1.0.0"
-description = "Full-spectrum local PDF editor and multi-layer watermark removal studio"
+version = "2.0.0"
+description = "Full-spectrum PDF editor and multi-layer watermark removal studio with a Canva-inspired UI"
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]

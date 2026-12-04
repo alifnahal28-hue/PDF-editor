@@ -20,6 +20,43 @@ def _save_doc(doc: pymupdf.Document, out_path: str) -> None:
     doc.save(out_path, deflate=True, garbage=3)
 
 
+def _to_page_rect(page: pymupdf.Page, bbox: list[float]) -> pymupdf.Rect:
+    """Convert display-space [x0, y0, x1, y1] into PyMuPDF unrotated page space."""
+    r = pymupdf.Rect(bbox)
+    if int(page.rotation) % 360 != 0:
+        r = r * page.derotation_matrix
+    r.normalize()
+    return r
+
+
+def _to_page_point(page: pymupdf.Page, x: float, y: float) -> pymupdf.Point:
+    """Convert display-space (x, y) into PyMuPDF unrotated page space."""
+    pt = pymupdf.Point(float(x), float(y))
+    if int(page.rotation) % 360 != 0:
+        pt = pt * page.derotation_matrix
+    return pt
+
+
+def _extract_image_with_alpha(doc: pymupdf.Document, xref: int) -> bytes:
+    """Extract an image xref while preserving its separate /SMask alpha channel if present."""
+    extracted = doc.extract_image(xref)
+    if not extracted:
+        raise ValueError(f"Could not extract image xref {xref}")
+    smask_xref = int(extracted.get("smask") or 0)
+    if smask_xref > 0:
+        base_pix = pymupdf.Pixmap(doc, xref)
+        if base_pix.n - base_pix.alpha != 3:
+            base_pix = pymupdf.Pixmap(pymupdf.csRGB, base_pix)
+        if base_pix.alpha:
+            base_pix = pymupdf.Pixmap(base_pix, 0)
+        mask_pix = pymupdf.Pixmap(doc, smask_xref)
+        return pymupdf.Pixmap(base_pix, mask_pix).tobytes("png")
+    if int(extracted.get("colorspace") or 3) > 3:
+        pix = pymupdf.Pixmap(doc, xref)
+        return pymupdf.Pixmap(pymupdf.csRGB, pix).tobytes("png")
+    return extracted["image"]
+
+
 def _inset_text_redact_rect(bbox: list[float]) -> pymupdf.Rect:
     """Slightly inset a text span bbox so adjacent spans/lines are never accidentally clipped."""
     r = pymupdf.Rect(bbox)
@@ -88,7 +125,7 @@ def _insert_styled_text(
         # If text overflowed the box height, expand bottom once and retry
         if rc < 0:
             rect.y1 = rect.y0 + max(box_h * 2.5, fontsize * 6.0)
-            page.insert_textbox(
+            rc = page.insert_textbox(
                 rect,
                 text,
                 fontsize=fontsize,
@@ -98,11 +135,11 @@ def _insert_styled_text(
                 align=align_int,
                 fill_opacity=opacity,
             )
-        return
+        if rc >= 0:
+            return
 
     # Baseline positioning: top y -> baseline y + 0.82 * fontsize
     baseline = pymupdf.Point(x, y + fontsize * 0.82)
-    morph = (baseline, pymupdf.Matrix(angle)) if abs(angle) > 0.1 else None
     lines = text.splitlines() or [text]
     line_step = fontsize * 1.25
     for idx, line in enumerate(lines):
@@ -158,7 +195,8 @@ def edit_text_element(
             page = doc[page_index]
             if working_in == pdf_path:
                 fill_rgb = hex_to_rgb01(cover_bg) if cover_bg else None
-                redact_rect = _inset_text_redact_rect(old_bbox)
+                page_old_rect = _to_page_rect(page, old_bbox)
+                redact_rect = _inset_text_redact_rect([page_old_rect.x0, page_old_rect.y0, page_old_rect.x1, page_old_rect.y1])
                 page.add_redact_annot(redact_rect, fill=fill_rgb)
                 page.apply_redactions(
                     images=pymupdf.PDF_REDACT_IMAGE_NONE,
@@ -167,11 +205,16 @@ def edit_text_element(
                 )
 
             target_box = new_bbox if new_bbox else old_bbox
+            page_target = _to_page_rect(page, target_box)
+            explicit_wider = (
+                new_bbox is not None
+                and (float(new_bbox[2]) - float(new_bbox[0])) > (float(old_bbox[2]) - float(old_bbox[0])) + 4.0
+            )
             if new_text:
                 _insert_styled_text(
                     page,
-                    x=float(target_box[0]),
-                    y=float(target_box[1]),
+                    x=float(page_target.x0),
+                    y=float(page_target.y0),
                     text=new_text,
                     font=font,
                     fontsize=float(fontsize),
@@ -179,8 +222,8 @@ def edit_text_element(
                     bold=bold,
                     italic=italic,
                     angle=float(angle),
-                    width=max(20.0, float(target_box[2]) - float(target_box[0])) if "\n" in new_text else None,
-                    height=float(target_box[3]) - float(target_box[1]) if "\n" in new_text else None,
+                    width=max(20.0, float(page_target.width)) if ("\n" in new_text and explicit_wider) else None,
+                    height=float(page_target.height) if ("\n" in new_text and explicit_wider) else None,
                     align=align,
                 )
             _save_doc(doc, out_path)
@@ -211,10 +254,11 @@ def add_text_element(
     """Insert a new text block anywhere on the page."""
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
+        pt = _to_page_point(page, x, y)
         _insert_styled_text(
             page,
-            x=float(x),
-            y=float(y),
+            x=float(pt.x),
+            y=float(pt.y),
             text=text,
             font=font,
             fontsize=float(fontsize),
@@ -246,7 +290,8 @@ def delete_text_element(
 
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        page.add_redact_annot(_inset_text_redact_rect(bbox), fill=None)
+        page_rect = _to_page_rect(page, bbox)
+        page.add_redact_annot(_inset_text_redact_rect([page_rect.x0, page_rect.y0, page_rect.x1, page_rect.y1]), fill=None)
         page.apply_redactions(
             images=pymupdf.PDF_REDACT_IMAGE_NONE,
             graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
@@ -269,8 +314,7 @@ def add_image_element(
     processed = _process_image_bytes(image_bytes, opacity=opacity)
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        rect = pymupdf.Rect(bbox)
-        rect.normalize()
+        rect = _to_page_rect(page, bbox)
         rotate_int = int(round(angle)) % 360
         if rotate_int in (0, 90, 180, 270):
             page.insert_image(rect, stream=processed, rotate=rotate_int, keep_proportion=False)
@@ -340,7 +384,9 @@ def delete_image_element(
 ) -> dict[str, Any]:
     """Delete a specific image placement on the page using stream `/Do` removal with redaction fallback."""
     with pymupdf.open(pdf_path) as doc:
-        pdf_rect = _page_rect_to_pdf_rect(doc[page_index], bbox)
+        pg = doc[page_index]
+        page_rect = _to_page_rect(pg, bbox)
+        pdf_rect = _page_rect_to_pdf_rect(pg, [page_rect.x0, page_rect.y0, page_rect.x1, page_rect.y1])
 
     from app.watermark_engine import StreamFilterRules, _filter_content_instructions
 
@@ -360,8 +406,7 @@ def delete_image_element(
     # Fallback if image was nested inside an XObject or inline image
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        r = pymupdf.Rect(bbox)
-        r.normalize()
+        r = _to_page_rect(page, bbox)
         page.add_redact_annot(r, fill=None)
         page.apply_redactions(
             images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
@@ -389,10 +434,7 @@ def transform_image_element(
 ) -> dict[str, Any]:
     """Move, resize, rotate, adjust opacity/color, or flip an existing PDF image."""
     with pymupdf.open(pdf_path) as doc:
-        extracted = doc.extract_image(xref)
-        if not extracted:
-            raise ValueError(f"Could not extract image xref {xref}")
-        img_bytes = extracted["image"]
+        img_bytes = _extract_image_with_alpha(doc, xref)
 
     edited_bytes = _process_image_bytes(
         img_bytes,
@@ -436,14 +478,16 @@ def replace_image_element(
 def delete_vector_element(pdf_path: str, out_path: str, page_index: int, bbox: list[float]) -> dict[str, Any]:
     """Remove a vector path/drawing cleanly without touching text or images."""
     with pymupdf.open(pdf_path) as doc:
-        pdf_rect = _page_rect_to_pdf_rect(doc[page_index], bbox)
+        pg = doc[page_index]
+        page_rect = _to_page_rect(pg, bbox)
+        pdf_rect = _page_rect_to_pdf_rect(pg, [page_rect.x0, page_rect.y0, page_rect.x1, page_rect.y1])
 
     from app.watermark_engine import StreamFilterRules, _filter_content_instructions
 
     with pikepdf.open(pdf_path) as pdf:
         page = pdf.pages[page_index]
         res = page.get("/Resources")
-        rules = StreamFilterRules(remove_region_pdf_rects=[pdf_rect])
+        rules = StreamFilterRules(remove_region_pdf_rects=[pdf_rect], remove_region_text=False)
         insts = pikepdf.parse_content_stream(page)
         filtered, removed_ops = _filter_content_instructions(insts, res, rules, set(), pdf)
         if removed_ops > 0:
@@ -453,8 +497,7 @@ def delete_vector_element(pdf_path: str, out_path: str, page_index: int, bbox: l
 
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        r = pymupdf.Rect(bbox)
-        r.normalize()
+        r = _to_page_rect(page, bbox)
         # Slightly expand by 0.5pt to capture stroke bounding box cleanly
         r = pymupdf.Rect(r.x0 - 0.5, r.y0 - 0.5, r.x1 + 0.5, r.y1 + 0.5)
         page.add_redact_annot(r, fill=None)
@@ -486,12 +529,10 @@ def edit_vector_element(
         if drawing_index < 0 or drawing_index >= len(drawings):
             raise IndexError(f"Drawing index {drawing_index} out of range")
         drw = dict(drawings[drawing_index])
+        ob = _to_page_rect(page, old_bbox)
+        nb = _to_page_rect(page, new_bbox) if new_bbox else ob
 
     # Compute transform from old_bbox to new_bbox
-    ob = pymupdf.Rect(old_bbox)
-    ob.normalize()
-    nb = pymupdf.Rect(new_bbox) if new_bbox else ob
-    nb.normalize()
     sx = (nb.width / ob.width) if ob.width > 0.01 else 1.0
     sy = (nb.height / ob.height) if ob.height > 0.01 else 1.0
 
@@ -524,8 +565,11 @@ def edit_vector_element(
                 s_rgb = None
             if fill_color == "none":
                 f_rgb = None
-            width_val = float(stroke_width) if stroke_width is not None else float(drw.get("width") or 1.0)
-            op_val = float(opacity) if opacity is not None else float(drw.get("fill_opacity") or 1.0)
+            width_val = float(stroke_width) if stroke_width is not None else (float(drw["width"]) if drw.get("width") is not None else 1.0)
+            raw_op = drw.get("fill_opacity")
+            if raw_op is None:
+                raw_op = drw.get("stroke_opacity")
+            op_val = float(opacity) if opacity is not None else (float(raw_op) if raw_op is not None else 1.0)
 
             shape.finish(
                 color=s_rgb,
@@ -565,23 +609,20 @@ def add_shape_element(
         shape = page.new_shape()
 
         if shape_type == "rect" and bbox:
-            r = pymupdf.Rect(bbox)
-            r.normalize()
+            r = _to_page_rect(page, bbox)
             shape.draw_rect(r)
         elif shape_type == "highlight" and bbox:
-            r = pymupdf.Rect(bbox)
-            r.normalize()
+            r = _to_page_rect(page, bbox)
             s_rgb = None
             f_rgb = hex_to_rgb01(fill_color or "#fde047")
             opacity = min(opacity, 0.42)
             shape.draw_rect(r)
         elif shape_type == "circle" and bbox:
-            r = pymupdf.Rect(bbox)
-            r.normalize()
+            r = _to_page_rect(page, bbox)
             shape.draw_oval(r)
         elif shape_type in ("line", "arrow") and points and len(points) >= 2:
-            p1 = pymupdf.Point(points[0][0], points[0][1])
-            p2 = pymupdf.Point(points[-1][0], points[-1][1])
+            p1 = _to_page_point(page, points[0][0], points[0][1])
+            p2 = _to_page_point(page, points[-1][0], points[-1][1])
             shape.draw_line(p1, p2)
             if shape_type == "arrow":
                 dx, dy = p2.x - p1.x, p2.y - p1.y
@@ -595,12 +636,11 @@ def add_shape_element(
                         shape.draw_line(p2, pymupdf.Point(hx, hy))
             f_rgb = None
         elif shape_type == "ink" and points and len(points) >= 2:
-            pts = [pymupdf.Point(p[0], p[1]) for p in points]
+            pts = [_to_page_point(page, p[0], p[1]) for p in points]
             shape.draw_polyline(pts)
             f_rgb = None
         elif bbox:
-            r = pymupdf.Rect(bbox)
-            r.normalize()
+            r = _to_page_rect(page, bbox)
             shape.draw_rect(r)
 
         shape.finish(
@@ -625,8 +665,7 @@ def apply_redact_box(
     """Permanently redact all text, graphics, and overlapping image pixels inside bbox."""
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        r = pymupdf.Rect(bbox)
-        r.normalize()
+        r = _to_page_rect(page, bbox)
         fill_rgb = None if fill_color == "none" else hex_to_rgb01(fill_color)
         page.add_redact_annot(r, fill=fill_rgb)
         page.apply_redactions(
@@ -652,8 +691,7 @@ def add_annotation(
     """Add a PDF annotation (note/text, highlight, freetext, link, stamp)."""
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        r = pymupdf.Rect(bbox)
-        r.normalize()
+        r = _to_page_rect(page, bbox)
         rgb = hex_to_rgb01(color)
         atype = annot_type.lower()
 
@@ -708,9 +746,7 @@ def update_annotation(
             info["content"] = content
             target.set_info(info)
         if bbox is not None:
-            r = pymupdf.Rect(bbox)
-            r.normalize()
-            target.set_rect(r)
+            target.set_rect(_to_page_rect(page, bbox))
         if color is not None:
             target.set_colors(stroke=hex_to_rgb01(color))
         if opacity is not None:
@@ -781,11 +817,12 @@ def rotate_page(pdf_path: str, out_path: str, page_index: int, delta_deg: int = 
 
 
 def crop_page(pdf_path: str, out_path: str, page_index: int, crop_bbox: list[float]) -> dict[str, Any]:
-    """Set page CropBox using top-left page coordinates [x0, y0, x1, y1]."""
+    """Set page CropBox using display-space top-left coordinates [x0, y0, x1, y1]."""
     with pymupdf.open(pdf_path) as doc:
         page = doc[page_index]
-        r = pymupdf.Rect(crop_bbox)
-        r.normalize()
+        r_unrot = _to_page_rect(page, crop_bbox)
+        cb = page.cropbox
+        r = pymupdf.Rect(r_unrot.x0 + cb.x0, r_unrot.y0 + cb.y0, r_unrot.x1 + cb.x0, r_unrot.y1 + cb.y0)
         # Intersect with mediabox to keep valid PDF CropBox
         r = r & page.mediabox
         if r.is_empty or r.width < 10 or r.height < 10:

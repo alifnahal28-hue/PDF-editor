@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -12,9 +13,17 @@ from typing import Any
 
 import pymupdf
 
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 
 class ProjectStore:
     """Persists worked-on PDF projects and page-1 thumbnails under `root_dir`."""
+
+    @staticmethod
+    def validate_id(project_id: str) -> str:
+        if not project_id or not _SAFE_ID_RE.fullmatch(project_id):
+            raise ValueError(f"Invalid project id: {project_id!r}")
+        return project_id
 
     def __init__(self, root_dir: str) -> None:
         self.root_dir = root_dir
@@ -35,7 +44,7 @@ class ProjectStore:
         return []
 
     def _write_index(self, items: list[dict[str, Any]]) -> None:
-        tmp = self.index_path + ".tmp"
+        tmp = f"{self.index_path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(items, f, indent=2)
         os.replace(tmp, self.index_path)
@@ -78,38 +87,40 @@ class ProjectStore:
         last_action: str = "Edited",
         page_count: int | None = None,
     ) -> dict[str, Any]:
+        self.validate_id(project_id)
         pdir = os.path.join(self.root_dir, project_id)
-        os.makedirs(pdir, exist_ok=True)
         latest_pdf = os.path.join(pdir, "latest.pdf")
         thumb_path = os.path.join(pdir, "thumb.png")
 
-        if os.path.abspath(pdf_path) != os.path.abspath(latest_pdf):
-            shutil.copyfile(pdf_path, latest_pdf)
-
-        rendered_count = self._render_cover_thumb(latest_pdf, thumb_path)
-        count = page_count if page_count is not None else rendered_count
-        file_size = os.path.getsize(latest_pdf) if os.path.isfile(latest_pdf) else 0
-        now_ts = time.time()
-        now_iso = datetime.now(timezone.utc).isoformat()
-
-        entry = {
-            "project_id": project_id,
-            "filename": filename,
-            "page_count": int(count),
-            "file_size": int(file_size),
-            "last_action": last_action,
-            "updated_at": now_iso,
-            "updated_ts": now_ts,
-        }
-
         with self._lock:
+            os.makedirs(pdir, exist_ok=True)
+            if os.path.abspath(pdf_path) != os.path.abspath(latest_pdf):
+                shutil.copyfile(pdf_path, latest_pdf)
+
+            rendered_count = self._render_cover_thumb(latest_pdf, thumb_path)
+            count = page_count if page_count is not None else rendered_count
+            file_size = os.path.getsize(latest_pdf) if os.path.isfile(latest_pdf) else 0
+            now_ts = time.time()
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            entry = {
+                "project_id": project_id,
+                "filename": filename,
+                "page_count": int(count),
+                "file_size": int(file_size),
+                "last_action": last_action,
+                "updated_at": now_iso,
+                "updated_ts": now_ts,
+            }
+
             items = [it for it in self._read_index() if it.get("project_id") != project_id]
             items.insert(0, entry)
             # Keep recent 50 projects in index
             self._write_index(items[:50])
-        return entry
+            return entry
 
     def rename_project(self, project_id: str, new_filename: str) -> dict[str, Any]:
+        self.validate_id(project_id)
         clean = os.path.basename(new_filename.strip()) or "document.pdf"
         if not clean.lower().endswith(".pdf"):
             clean += ".pdf"
@@ -129,24 +140,26 @@ class ProjectStore:
             return target
 
     def delete_project(self, project_id: str) -> None:
+        self.validate_id(project_id)
         with self._lock:
             items = [it for it in self._read_index() if it.get("project_id") != project_id]
             self._write_index(items)
-        pdir = os.path.join(self.root_dir, project_id)
-        if os.path.isdir(pdir):
-            shutil.rmtree(pdir, ignore_errors=True)
+            pdir = os.path.join(self.root_dir, project_id)
+            if os.path.isdir(pdir):
+                shutil.rmtree(pdir, ignore_errors=True)
 
     def get_project_paths(self, project_id: str) -> tuple[str, str, str]:
         """Return (latest_pdf_path, thumb_path, filename) or raise KeyError."""
+        self.validate_id(project_id)
         pdir = os.path.join(self.root_dir, project_id)
         latest_pdf = os.path.join(pdir, "latest.pdf")
         thumb_path = os.path.join(pdir, "thumb.png")
-        if not os.path.isfile(latest_pdf):
-            raise KeyError(f"Project {project_id} not found")
-        filename = "document.pdf"
         with self._lock:
+            if not os.path.isfile(latest_pdf):
+                raise KeyError(f"Project {project_id} not found")
+            filename = "document.pdf"
             for it in self._read_index():
                 if it.get("project_id") == project_id:
                     filename = it.get("filename", filename)
                     break
-        return latest_pdf, thumb_path, filename
+            return latest_pdf, thumb_path, filename

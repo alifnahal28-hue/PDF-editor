@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from flask import Flask, Response, jsonify, render_template, request, send_file
+import pymupdf
+from werkzeug.exceptions import HTTPException
 
-from app import ocr_engine, pdf_editor_engine, pdf_inspector, sample_generator, watermark_engine
+from app import __version__, ocr_engine, pdf_editor_engine, pdf_inspector, sample_generator, watermark_engine
 from app.projects_store import ProjectStore
 
 
@@ -82,7 +84,7 @@ class PdfSession:
         return f"{self.cursor}_{os.path.splitext(os.path.basename(self.current_pdf))[0]}"
 
     def state_dict(self) -> dict[str, Any]:
-        info = pdf_inspector.inspect_document(self.current_pdf, include_xobjects=False)
+        info = dict(pdf_inspector.inspect_document(self.current_pdf, include_xobjects=False))
         info["session_id"] = self.session_id
         info["filename"] = self.filename
         info["revision"] = self.revision
@@ -115,7 +117,11 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         static_folder=os.path.join(base_dir, "static"),
     )
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB PDFs supported
-    root_dir = sessions_root or os.path.join(os.path.expanduser("~"), ".omnipdf_studio", "projects")
+    root_dir = (
+        sessions_root
+        or os.environ.get("OMNIPDF_DATA_DIR")
+        or os.path.join(os.path.expanduser("~"), ".omnipdf_studio", "projects")
+    )
     os.makedirs(root_dir, exist_ok=True)
     store = ProjectStore(root_dir)
     sessions: dict[str, PdfSession] = {}
@@ -138,18 +144,30 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         label: str = "Open",
         sid: str | None = None,
     ) -> PdfSession:
-        sid = sid or uuid.uuid4().hex[:12]
+        sid = ProjectStore.validate_id(sid) if sid else uuid.uuid4().hex[:12]
         sdir = os.path.join(root_dir, sid)
+        existed = os.path.isdir(sdir)
         os.makedirs(sdir, exist_ok=True)
         sess = PdfSession(session_id=sid, filename=filename, work_dir=sdir)
         first_path = sess.next_snapshot_path()
-        builder(first_path)
-        sess.push_snapshot(first_path, label=label)
-        sessions[sid] = sess
-        _sync_store(sess, label)
-        return sess
+        try:
+            builder(first_path)
+            with pymupdf.open(first_path) as doc:
+                if doc.needs_pass:
+                    raise ValueError("Password-protected PDFs are not supported")
+                if len(doc) < 1:
+                    raise ValueError("PDF has no pages")
+            sess.push_snapshot(first_path, label=label)
+            sessions[sid] = sess
+            _sync_store(sess, label)
+            return sess
+        except Exception:
+            if not existed:
+                shutil.rmtree(sdir, ignore_errors=True)
+            raise
 
     def _get_session(sid: str) -> PdfSession:
+        ProjectStore.validate_id(sid)
         sess = sessions.get(sid)
         if not sess:
             # Lazily reopen persisted project if server restarted
@@ -208,19 +226,25 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
 
     @app.errorhandler(Exception)
     def handle_error(err: Exception):
+        if isinstance(err, HTTPException):
+            return jsonify({"error": err.description}), int(err.code or 500)
         code = 404 if isinstance(err, KeyError) else 400 if isinstance(err, (ValueError, IndexError)) else 500
         return jsonify({"error": str(err)}), code
 
+    @app.route("/healthz", methods=["GET"])
+    def healthz():
+        return jsonify({"ok": True, "version": __version__})
+
     @app.route("/")
     def index():
-        return render_template("index.html", initial_session_id=initial_session_id or "")
+        return render_template("index.html", initial_session_id=initial_session_id or "", app_version=__version__)
 
     # --- Persistent Start Menu / Recent Projects API ---
     @app.route("/api/projects", methods=["GET"])
     def list_projects():
         projects = store.list_projects()
         for p in projects:
-            p["thumb_url"] = f"/api/projects/{p['project_id']}/thumb?v={int(p.get('updated_ts', 0))}"
+            p["thumb_url"] = f"/api/projects/{p['project_id']}/thumb?v={int(float(p.get('updated_ts', 0)) * 1000)}"
         return jsonify({"projects": projects})
 
     @app.route("/api/projects/<pid>/thumb", methods=["GET"])
@@ -270,7 +294,12 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         def save_uploaded(dst: str) -> None:
             f.save(dst)
 
-        sess = _new_session(fname, save_uploaded, label="Uploaded PDF")
+        try:
+            sess = _new_session(fname, save_uploaded, label="Uploaded PDF")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Could not open PDF file: {exc}") from exc
         doc_state = sess.state_dict()
         doc_state["page_data"] = _active_page_data(sess, 0)
         return jsonify(doc_state)
@@ -777,8 +806,18 @@ def create_app(sessions_root: str | None = None, initial_pdf_path: str | None = 
         d = request.get_json(force=True)
         indices = [int(i) for i in d["pages"]]
         out_tmp = os.path.join(sess.work_dir, f"extract_{uuid.uuid4().hex[:8]}.pdf")
-        pdf_editor_engine.extract_pages(sess.current_pdf, out_tmp, indices)
-        return send_file(out_tmp, mimetype="application/pdf", as_attachment=True, download_name="extracted_pages.pdf")
+        try:
+            pdf_editor_engine.extract_pages(sess.current_pdf, out_tmp, indices)
+            with open(out_tmp, "rb") as fh:
+                payload = io.BytesIO(fh.read())
+        finally:
+            if os.path.exists(out_tmp):
+                try:
+                    os.remove(out_tmp)
+                except OSError:
+                    pass
+        payload.seek(0)
+        return send_file(payload, mimetype="application/pdf", as_attachment=True, download_name="extracted_pages.pdf")
 
     @app.route("/api/sessions/<sid>/metadata", methods=["POST"])
     def metadata_route(sid: str):

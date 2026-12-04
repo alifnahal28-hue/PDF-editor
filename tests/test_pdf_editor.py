@@ -239,12 +239,18 @@ def test_flask_api_session_undo_redo_and_export(tmp_path):
     app = create_app(sessions_root=str(tmp_path / "sessions"))
     client = app.test_client()
 
-    # Load homepage (CapCut Start Menu + Studio)
+    # Load homepage (Canva-style Home + Studio v2.0.0)
     r_home = client.get("/")
     assert r_home.status_code == 200
     assert b"OmniPDF" in r_home.data
+    assert b"2.0.0" in r_home.data
     assert b"Recent Projects" in r_home.data
     assert b"Upload PDF File" in r_home.data
+    assert b"contextToolbar" in r_home.data
+
+    r_health = client.get("/healthz")
+    assert r_health.status_code == 200
+    assert r_health.get_json() == {"ok": True, "version": "2.0.0"}
 
     # Create demo watermarked session
     r_demo = client.post("/api/sessions/demo", json={"kind": "vector"})
@@ -356,3 +362,89 @@ def test_start_menu_recent_projects_persistence_and_caching(tmp_path):
     r_del = c2.delete(f"/api/projects/{sid}")
     assert r_del.status_code == 200
     assert c2.get("/api/projects").get_json()["projects"] == []
+
+
+def test_bug_fixes_vector_text_smask_multiline_crop_and_api_hardening(tmp_path):
+    # 1. Deleting a vector box around text must keep enclosed text intact
+    demo_pdf = str(tmp_path / "demo.pdf")
+    vec_del_pdf = str(tmp_path / "vec_del.pdf")
+    sample_generator.generate_demo_pdf(demo_pdf)
+    pdata = pdf_inspector.inspect_page(demo_pdf, 0)
+    table_box = next(dr for dr in pdata["drawings"] if abs(dr["bbox"][0] - 45) < 2 and abs(dr["bbox"][1] - 225) < 2)
+    pdf_editor_engine.delete_vector_element(demo_pdf, vec_del_pdf, 0, table_box["bbox"])
+    with pymupdf.open(vec_del_pdf) as doc:
+        txt = doc[0].get_text()
+        assert "Latency Reduction" in txt
+        assert "42.5%" in txt
+
+    # 2. Transforming a transparent image preserves /SMask alpha transparency (corner stays white, not black)
+    blank_pdf = str(tmp_path / "blank.pdf")
+    img_pdf = str(tmp_path / "img.pdf")
+    tx_img_pdf = str(tmp_path / "tx_img.pdf")
+    pdf_editor_engine.create_blank_pdf(blank_pdf)
+    rgba = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    for x in range(20, 40):
+        for y in range(20, 40):
+            rgba.putpixel((x, y), (0, 128, 255, 220))
+    buf = io.BytesIO()
+    rgba.save(buf, format="PNG")
+    pdf_editor_engine.add_image_element(blank_pdf, img_pdf, 0, buf.getvalue(), [100, 100, 160, 160])
+    im = pdf_inspector.inspect_page(img_pdf, 0)["images"][0]
+    pdf_editor_engine.transform_image_element(img_pdf, tx_img_pdf, 0, im["xref"], im["bbox"], [120, 120, 180, 180], brightness=1.1)
+    rendered = Image.open(io.BytesIO(pdf_inspector.render_page_png(tx_img_pdf, 0, zoom=1.0))).convert("RGB")
+    assert rendered.getpixel((122, 122)) == (255, 255, 255)
+
+    # 3. Multiline edit on a narrow text span must never drop overflowing words
+    txt_pdf = str(tmp_path / "txt.pdf")
+    txt_multi_pdf = str(tmp_path / "txt_multi.pdf")
+    pdf_editor_engine.add_text_element(blank_pdf, txt_pdf, 0, 80, 100, "Hi", fontsize=12)
+    sp = pdf_inspector.inspect_page(txt_pdf, 0)["text_spans"][0]
+    pdf_editor_engine.edit_text_element(txt_pdf, txt_multi_pdf, 0, sp["bbox"], "Hi\nSuperLongWordThatExceedsOldWidth", fontsize=12)
+    with pymupdf.open(txt_multi_pdf) as doc:
+        out_txt = doc[0].get_text()
+        assert "SuperLongWordThatExceedsOldWidth" in out_txt
+
+    # 4. Cropping a rotated page (90 deg) and double-cropping keep display coordinates aligned
+    rot_pdf = str(tmp_path / "rot.pdf")
+    crop1_pdf = str(tmp_path / "crop1.pdf")
+    crop2_pdf = str(tmp_path / "crop2.pdf")
+    pdf_editor_engine.rotate_page(demo_pdf, rot_pdf, 0, 90)
+    rot_pdata = pdf_inspector.inspect_page(rot_pdf, 0)
+    # Crop around a real rotated span in display coords and verify the text stays inside the cropped page
+    target_span = next(s for s in rot_pdata["text_spans"] if "Quarterly Engineering Report" in s["text"])
+    sb = target_span["bbox"]
+    pdf_editor_engine.crop_page(rot_pdf, crop1_pdf, 0, [max(0, sb[0] - 25), max(0, sb[1] - 25), sb[2] + 25, sb[3] + 25])
+    with pymupdf.open(crop1_pdf) as doc:
+        assert doc[0].rect.width < 500
+        assert "Quarterly Engineering Report" in doc[0].get_text()
+    # Second crop relative to already-cropped page shrinks to [10, 10, 70, 120] -> 60 x 110
+    pdf_editor_engine.crop_page(crop1_pdf, crop2_pdf, 0, [10, 10, 70, 120])
+    with pymupdf.open(crop2_pdf) as doc:
+        assert abs(doc[0].rect.width - 60) < 2
+        assert abs(doc[0].rect.height - 110) < 2
+
+    # 5. API hardening: cache immutability, invalid regex -> 400, path traversal -> 400, extract cleanup
+    app = create_app(sessions_root=str(tmp_path / "hardening_sessions"))
+    client = app.test_client()
+    r_demo = client.post("/api/sessions/demo", json={"kind": "vector"})
+    assert r_demo.status_code == 200
+    sid = r_demo.get_json()["session_id"]
+
+    r_info = client.get(f"/api/sessions/{sid}/info")
+    assert r_info.status_code == 200
+    assert "page_data" not in r_info.get_json()
+
+    r_bad_re = client.post(f"/api/sessions/{sid}/watermarks/remove", json={"text_regex": "[unclosed"})
+    assert r_bad_re.status_code == 400
+
+    r_bad_pid = client.post("/api/projects/..evil/open", json={})
+    assert r_bad_pid.status_code == 400
+
+    r_missing_route = client.post("/api/projects/..%2Fevil/open", json={})
+    assert r_missing_route.status_code == 404
+
+    r_ext = client.post(f"/api/sessions/{sid}/pages/extract", json={"pages": [0]})
+    assert r_ext.status_code == 200
+    assert r_ext.data.startswith(b"%PDF")
+    assert not any(fn.startswith("extract_") for fn in os.listdir(os.path.join(str(tmp_path / "hardening_sessions"), sid)))
+

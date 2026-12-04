@@ -176,20 +176,41 @@ def generate_demo_pdf(out_path: str) -> str:
     return out_path
 
 
+def _find_ttf_font(candidates: list[str]) -> str | None:
+    """Locate a TTF font across Windows, Linux, and macOS system font directories."""
+    dirs = [
+        os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"),
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/freefont",
+        "/usr/share/fonts/truetype",
+        "/System/Library/Fonts",
+        "/Library/Fonts",
+    ]
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for fname in candidates:
+            fpath = os.path.join(d, fname)
+            if os.path.isfile(fpath):
+                return fpath
+    return None
+
+
 def generate_scanned_demo_pdf(out_path: str) -> str:
     """Create a rasterized scanned PDF with a baked-in semi-transparent red watermark."""
     w, h = 1190, 1684
     base = Image.new("RGBA", (w, h), (255, 255, 255, 255))
     draw = ImageDraw.Draw(base)
 
-    # Load default or Arial font
+    # Load clean sans-serif font cross-platform
     font_lg = font_md = None
-    for fname, sz_lg, sz_md in [("arialbd.ttf", 44, 28), ("DejaVuSans.ttf", 42, 26)]:
-        fpath = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", fname)
-        if os.path.isfile(fpath):
-            font_lg = ImageFont.truetype(fpath, sz_lg)
-            font_md = ImageFont.truetype(fpath, sz_md)
-            break
+    bold_ttf = _find_ttf_font(["arialbd.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "DejaVuSans.ttf"])
+    reg_ttf = _find_ttf_font(["arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"]) or bold_ttf
+    if bold_ttf:
+        font_lg = ImageFont.truetype(bold_ttf, 44)
+    if reg_ttf:
+        font_md = ImageFont.truetype(reg_ttf, 28)
 
     draw.text((90, 120), "SCANNED CONTRACT AGREEMENT", fill=(18, 22, 28, 255), font=font_lg)
     lines = [
@@ -206,10 +227,7 @@ def generate_scanned_demo_pdf(out_path: str) -> str:
     # Semi-transparent red watermark overlay baked directly into pixels
     overlay = Image.new("RGBA", (w, h), (255, 255, 255, 0))
     od = ImageDraw.Draw(overlay)
-    wm_font = font_lg
-    fpath = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", "arialbd.ttf")
-    if os.path.isfile(fpath):
-        wm_font = ImageFont.truetype(fpath, 110)
+    wm_font = ImageFont.truetype(bold_ttf, 110) if bold_ttf else font_lg
     od.text((160, 520), "WATERMARK", fill=(220, 45, 45, 95), font=wm_font)
     od.rectangle([130, 480, 1020, 680], outline=(220, 45, 45, 95), width=10)
 

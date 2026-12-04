@@ -48,10 +48,14 @@ def _safe_str(value: Any) -> str:
     return str(value)
 
 
-def _rect_to_list(rect: Any) -> list[float]:
+def _rect_to_list(rect: Any, rot_mat: pymupdf.Matrix | None = None) -> list[float]:
     if rect is None:
         return [0.0, 0.0, 0.0, 0.0]
-    return [round(float(rect[0]), 2), round(float(rect[1]), 2), round(float(rect[2]), 2), round(float(rect[3]), 2)]
+    r = pymupdf.Rect(rect)
+    if rot_mat is not None:
+        r = r * rot_mat
+    r.normalize()
+    return [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)]
 
 
 def _drawing_items_to_svg_path(items: list[tuple]) -> str:
@@ -239,6 +243,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
             raise IndexError(f"Page index {page_index} out of range (0..{len(doc) - 1})")
         page = doc[page_index]
         rect = page.rect
+        rot_mat = page.rotation_matrix if int(page.rotation) % 360 != 0 else None
 
         # 1. Text blocks / lines / spans
         text_dict = page.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
@@ -258,8 +263,11 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
                     font_name = _safe_str(span.get("font", "helv"))
                     bold = bool(flags & 16) or ("bold" in font_name.lower())
                     italic = bool(flags & 2) or ("italic" in font_name.lower() or "oblique" in font_name.lower())
-                    bbox = _rect_to_list(span.get("bbox"))
-                    origin = span.get("origin", (bbox[0], bbox[3]))
+                    bbox = _rect_to_list(span.get("bbox"), rot_mat)
+                    origin_raw = span.get("origin", (bbox[0], bbox[3]))
+                    origin_pt = pymupdf.Point(float(origin_raw[0]), float(origin_raw[1]))
+                    if rot_mat is not None:
+                        origin_pt = origin_pt * rot_mat
                     sig_src = f"{txt}|{font_name}|{round(float(span.get('size', 12)), 2)}|{bbox}"
                     sig = hashlib.sha1(sig_src.encode("utf-8", "ignore")).hexdigest()[:12]
                     text_spans.append(
@@ -271,7 +279,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
                             "span_index": si,
                             "text": txt,
                             "bbox": bbox,
-                            "origin": [round(float(origin[0]), 2), round(float(origin[1]), 2)],
+                            "origin": [round(float(origin_pt.x), 2), round(float(origin_pt.y), 2)],
                             "size": round(float(span.get("size", 12.0)), 2),
                             "font": font_name,
                             "color": int_color_to_hex(span.get("color")),
@@ -288,7 +296,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
         seen_img_boxes: list[tuple[int, list[float]]] = []
         for idx, info in enumerate(page.get_image_info(xrefs=True)):
             xref = int(info.get("xref", 0))
-            bbox = _rect_to_list(info.get("bbox"))
+            bbox = _rect_to_list(info.get("bbox"), rot_mat)
             seen_img_boxes.append((xref, bbox))
             images.append(
                 {
@@ -309,7 +317,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
         drawings: list[dict[str, Any]] = []
         for idx, drw in enumerate(page.get_drawings()):
             d_rect = drw.get("rect")
-            bbox = _rect_to_list(d_rect)
+            bbox = _rect_to_list(d_rect, rot_mat)
             # Keep non-degenerate drawings
             if abs(bbox[2] - bbox[0]) < 0.05 and abs(bbox[3] - bbox[1]) < 0.05:
                 continue
@@ -326,7 +334,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
                     "type": _safe_str(drw.get("type", "s")),
                     "fill": rgb_tuple_to_hex(fill_rgb) if fill_rgb is not None else None,
                     "color": rgb_tuple_to_hex(stroke_rgb) if stroke_rgb is not None else None,
-                    "width": round(float(drw.get("width") or 1.0), 2),
+                    "width": round(float(drw["width"]) if drw.get("width") is not None else 1.0, 2),
                     "fill_opacity": round(float(drw.get("fill_opacity") if drw.get("fill_opacity") is not None else 1.0), 3),
                     "stroke_opacity": round(float(drw.get("stroke_opacity") if drw.get("stroke_opacity") is not None else 1.0), 3),
                     "even_odd": bool(drw.get("even_odd", False)),
@@ -350,7 +358,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
                     "xref": int(annot.xref),
                     "type_code": int(atype[0]) if atype else -1,
                     "type_name": _safe_str(atype[1]) if atype and len(atype) > 1 else "Unknown",
-                    "bbox": _rect_to_list(annot.rect),
+                    "bbox": _rect_to_list(annot.rect, rot_mat),
                     "content": _safe_str(info.get("content")),
                     "title": _safe_str(info.get("title")),
                     "subject": _safe_str(info.get("subject")),
@@ -373,7 +381,7 @@ def inspect_page(pdf_path: str, page_index: int) -> dict[str, Any]:
                     "field_type": int(wid.field_type),
                     "field_type_string": _safe_str(wid.field_type_string),
                     "field_value": wid.field_value,
-                    "bbox": _rect_to_list(wid.rect),
+                    "bbox": _rect_to_list(wid.rect, rot_mat),
                     "choice_values": list(wid.choice_values or []),
                     "read_only": bool(wid.field_flags & 1),
                     "text_fontsize": round(float(wid.text_fontsize or 12.0), 2),
@@ -452,11 +460,25 @@ def render_page_png(pdf_path: str, page_index: int, zoom: float = 1.5) -> bytes:
 
 
 def extract_image_data_uri(pdf_path: str, xref: int) -> tuple[bytes, str]:
-    """Extract an embedded image by xref and return (bytes, mime_type)."""
+    """Extract an embedded image by xref (compositing any /SMask) and return (bytes, mime_type)."""
     with pymupdf.open(pdf_path) as doc:
         base_img = doc.extract_image(xref)
         if not base_img:
             raise ValueError(f"Image xref {xref} not found")
+        smask_xref = int(base_img.get("smask") or 0)
+        if smask_xref > 0:
+            pix = pymupdf.Pixmap(doc, xref)
+            if pix.n - pix.alpha != 3:
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            if pix.alpha:
+                pix = pymupdf.Pixmap(pix, 0)
+            mask_pix = pymupdf.Pixmap(doc, smask_xref)
+            rgba_pix = pymupdf.Pixmap(pix, mask_pix)
+            return rgba_pix.tobytes("png"), "image/png"
+        if int(base_img.get("colorspace") or 3) > 3:
+            pix = pymupdf.Pixmap(doc, xref)
+            rgb_pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            return rgb_pix.tobytes("png"), "image/png"
         ext = base_img.get("ext", "png").lower()
         mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
         return base_img["image"], mime

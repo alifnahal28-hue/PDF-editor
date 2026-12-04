@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -353,6 +354,7 @@ class StreamFilterRules:
     remove_vector_max_opacity: float | None = None
     remove_vector_min_luminance: float | None = None
     remove_region_pdf_rects: list[tuple[float, float, float, float]] = field(default_factory=list)
+    remove_region_text: bool = True
     remove_image_rects_pdf: list[tuple[float, float, float, float]] = field(default_factory=list)
     remove_all_faint_or_diag: bool = False
 
@@ -396,7 +398,7 @@ def _matches_text_rule(
         is_diag or ca < 0.82 or (is_light_or_faint_hex(hex_col, 0.65) and eff_size >= 18) or is_kw_banner
     ):
         return True
-    if rules.remove_region_pdf_rects:
+    if rules.remove_region_text and rules.remove_region_pdf_rects:
         tx, ty = combined[4], combined[5]
         for rx0, ry0, rx1, ry1 in rules.remove_region_pdf_rects:
             if rx0 <= tx <= rx1 and ry0 <= ty <= ry1:
@@ -410,6 +412,7 @@ def _filter_content_instructions(
     rules: StreamFilterRules,
     visited_xobjs: set[str],
     pdf: pikepdf.Pdf,
+    clone_shared_xobjs: bool = False,
 ) -> tuple[list[Any], int]:
     """Filter a parsed PDF content stream, tracking graphics state and recursion into Form XObjects."""
     extg_alphas = _resolve_extgstate_alphas(resources)
@@ -575,7 +578,12 @@ def _filter_content_instructions(
                 path_pts.append(apply_matrix(state["ctm"], x, y))
                 path_pts.append(apply_matrix(state["ctm"], x + w, y + h))
             elif op == "c" and len(ops) >= 6:
+                path_pts.append(apply_matrix(state["ctm"], float(ops[0]), float(ops[1])))
+                path_pts.append(apply_matrix(state["ctm"], float(ops[2]), float(ops[3])))
                 path_pts.append(apply_matrix(state["ctm"], float(ops[4]), float(ops[5])))
+            elif op in ("v", "y") and len(ops) >= 4:
+                path_pts.append(apply_matrix(state["ctm"], float(ops[0]), float(ops[1])))
+                path_pts.append(apply_matrix(state["ctm"], float(ops[2]), float(ops[3])))
             continue
 
         if op in PATH_PAINT_OPS and path_buffer:
@@ -656,16 +664,19 @@ def _filter_content_instructions(
                 try:
                     sub_insts = pikepdf.parse_content_stream(xobj)
                     sub_res = xobj.get("/Resources") or resources
-                    sub_oc_props = _resolve_ocg_property_names(
-                        sub_res,
-                        set(),
-                        set(),
-                    )
                     sub_filtered, sub_removed = _filter_content_instructions(
-                        sub_insts, sub_res, rules, visited_xobjs, pdf
+                        sub_insts, sub_res, rules, visited_xobjs, pdf, clone_shared_xobjs=clone_shared_xobjs
                     )
                     if sub_removed > 0:
-                        xobj.write(pikepdf.unparse_content_stream(sub_filtered))
+                        new_bytes = pikepdf.unparse_content_stream(sub_filtered)
+                        if clone_shared_xobjs and hasattr(xobj_dict, "__setitem__"):
+                            cloned = pdf.make_stream(new_bytes)
+                            for k, v in xobj.items():
+                                if str(k) not in ("/Length", "/Filter", "/DecodeParms"):
+                                    cloned[k] = v
+                            xobj_dict[xname] = pdf.make_indirect(cloned)
+                        else:
+                            xobj.write(new_bytes)
                         removed_count += sub_removed
                 except Exception:
                     pass
@@ -836,7 +847,10 @@ def remove_watermarks(pdf_path: str, out_path: str, plan: dict[str, Any]) -> dic
     xobj_objgen_targets = {str(o) for o in plan.get("xobject_objgens", [])}
     xobj_name_targets = {str(n) if str(n).startswith("/") else f"/{n}" for n in plan.get("xobject_names", [])}
     text_exact_targets = {str(t).strip() for t in plan.get("text_exact", []) if str(t).strip()}
-    text_regex = re.compile(plan["text_regex"], re.IGNORECASE) if plan.get("text_regex") else None
+    try:
+        text_regex = re.compile(plan["text_regex"], re.IGNORECASE) if plan.get("text_regex") else None
+    except re.error as exc:
+        raise ValueError(f"Invalid regular expression: {exc}") from exc
 
     # Include image XObject objgens directly when matching image_xref_targets
     for xref in image_xref_targets:
@@ -912,7 +926,9 @@ def remove_watermarks(pdf_path: str, out_path: str, plan: dict[str, Any]) -> dic
             )
             if need_stream_pass:
                 insts = pikepdf.parse_content_stream(page)
-                filtered, removed_ops = _filter_content_instructions(insts, res, rules, set(), pdf)
+                filtered, removed_ops = _filter_content_instructions(
+                    insts, res, rules, set(), pdf, clone_shared_xobjs=(target_pages is not None)
+                )
                 if removed_ops > 0:
                     page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(filtered))
                     summary["removed_ops"] += removed_ops
@@ -965,7 +981,6 @@ def remove_watermarks(pdf_path: str, out_path: str, plan: dict[str, Any]) -> dic
             brush_radius_norm=float(raster_cfg.get("brush_radius_norm", 0.025)),
             dpi=int(raster_cfg.get("dpi", 220)),
         )
-        import os
         os.replace(out_path + ".tmp.pdf", out_path)
         summary["cleaned_raster_pages"] = cleaned
 
