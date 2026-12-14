@@ -14,10 +14,25 @@ from typing import Any
 import pymupdf
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
 
 
 class ProjectStore:
     """Persists worked-on PDF projects and page-1 thumbnails under `root_dir`."""
+
+    @staticmethod
+    def sanitize_filename(filename: str, default: str = "document.pdf") -> str:
+        """Strip paths, control/unsafe characters, and enforce a safe `.pdf` filename."""
+        raw = str(filename or "").replace("\\", "/")
+        base = os.path.basename(raw).strip()
+        base = _UNSAFE_FILENAME_RE.sub("_", base).lstrip(".").strip()
+        if not base or base in (".", ".."):
+            base = default
+        stem, ext = os.path.splitext(base)
+        stem = stem[:120].strip(" .") or os.path.splitext(default)[0]
+        if ext.lower() != ".pdf":
+            return f"{stem}{ext}.pdf" if ext else f"{stem}.pdf"
+        return f"{stem}.pdf"
 
     @staticmethod
     def validate_id(project_id: str) -> str:
@@ -88,6 +103,7 @@ class ProjectStore:
         page_count: int | None = None,
     ) -> dict[str, Any]:
         self.validate_id(project_id)
+        safe_name = self.sanitize_filename(filename)
         pdir = os.path.join(self.root_dir, project_id)
         latest_pdf = os.path.join(pdir, "latest.pdf")
         thumb_path = os.path.join(pdir, "thumb.png")
@@ -105,7 +121,7 @@ class ProjectStore:
 
             entry = {
                 "project_id": project_id,
-                "filename": filename,
+                "filename": safe_name,
                 "page_count": int(count),
                 "file_size": int(file_size),
                 "last_action": last_action,
@@ -121,9 +137,7 @@ class ProjectStore:
 
     def rename_project(self, project_id: str, new_filename: str) -> dict[str, Any]:
         self.validate_id(project_id)
-        clean = os.path.basename(new_filename.strip()) or "document.pdf"
-        if not clean.lower().endswith(".pdf"):
-            clean += ".pdf"
+        clean = self.sanitize_filename(new_filename)
         with self._lock:
             items = self._read_index()
             target = None
