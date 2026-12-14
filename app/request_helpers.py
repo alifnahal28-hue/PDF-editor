@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import io
+import logging
 import os
 from typing import Any, Callable
 
 from flask import Flask, current_app, jsonify, request
+from PIL import Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException
+
+from app.projects_store import ProjectStore
+from app.session_manager import SessionManager
+
+logger = logging.getLogger(__name__)
 
 
 def validate_pdf_upload(file_storage: FileStorage) -> None:
@@ -22,9 +31,6 @@ def validate_pdf_upload(file_storage: FileStorage) -> None:
     if b"%PDF-" not in header:
         raise ValueError("Uploaded file is not a valid PDF (missing %PDF- header)")
 
-from app.projects_store import ProjectStore
-from app.session_manager import SessionManager
-
 
 def get_session_manager() -> SessionManager:
     """Return the active SessionManager bound to the Flask app."""
@@ -37,16 +43,28 @@ def get_project_store() -> ProjectStore:
 
 
 def decode_image_payload() -> bytes:
-    """Read image bytes either from multipart file field `file` or JSON base64 `image_b64`."""
+    """Read and verify image bytes from multipart file field `file` or JSON base64 `image_b64`."""
     if "file" in request.files:
-        return request.files["file"].read()
-    data = request.get_json(silent=True) or {}
-    b64 = data.get("image_b64", "")
-    if "," in b64:
-        b64 = b64.split(",", 1)[1]
-    if not b64:
-        raise ValueError("Missing image file or image_b64 payload")
-    return base64.b64decode(b64)
+        raw = request.files["file"].read()
+    else:
+        data = request.get_json(silent=True) or {}
+        b64 = data.get("image_b64", "")
+        if "," in b64:
+            b64 = b64.split(",", 1)[1]
+        if not b64:
+            raise ValueError("Missing image file or image_b64 payload")
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Invalid base64 image payload") from exc
+    if not raw:
+        raise ValueError("Empty image payload")
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img.verify()
+    except Exception as exc:
+        raise ValueError("Uploaded data is not a valid image") from exc
+    return raw
 
 
 def extract_active_page_index(active_page: int | None = None) -> int:
@@ -73,18 +91,19 @@ def apply_edit(
     fn: Callable[[str, str], dict[str, Any]],
     active_page: int | None = None,
 ) -> Any:
-    """Execute a PDF edit callback against a session and return updated doc + page_data JSON."""
+    """Execute a PDF edit callback under the session lock and return updated doc + page_data JSON."""
     mgr = get_session_manager()
     sess = mgr.get_session(sid)
-    out_path = sess.next_snapshot_path()
-    result = fn(sess.current_pdf, out_path)
-    if not os.path.exists(out_path):
-        raise RuntimeError("Edit operation did not produce an output PDF")
-    sess.push_snapshot(out_path, label=label)
-    doc_state = sess.state_dict()
-    mgr.sync_store(sess, label, page_count=doc_state.get("page_count"))
-    pidx = extract_active_page_index(active_page)
-    page_data = mgr.active_page_data(sess, pidx)
+    with sess.lock:
+        out_path = sess.next_snapshot_path()
+        result = fn(sess.current_pdf, out_path)
+        if not os.path.exists(out_path):
+            raise RuntimeError("Edit operation did not produce an output PDF")
+        sess.push_snapshot(out_path, label=label)
+        doc_state = sess.state_dict()
+        mgr.sync_store(sess, label, page_count=doc_state.get("page_count"))
+        pidx = extract_active_page_index(active_page)
+        page_data = mgr.active_page_data(sess, pidx)
     return jsonify({"result": result, "doc": doc_state, "page_data": page_data})
 
 
@@ -95,5 +114,9 @@ def register_error_handlers(app: Flask) -> None:
     def handle_error(err: Exception):
         if isinstance(err, HTTPException):
             return jsonify({"error": err.description}), int(err.code or 500)
-        code = 404 if isinstance(err, KeyError) else 400 if isinstance(err, (ValueError, IndexError)) else 500
-        return jsonify({"error": str(err)}), code
+        if isinstance(err, KeyError):
+            return jsonify({"error": str(err)}), 404
+        if isinstance(err, (ValueError, IndexError)):
+            return jsonify({"error": str(err)}), 400
+        logger.exception("Unhandled server error on %s %s", request.method, request.path)
+        return jsonify({"error": "An internal server error occurred."}), 500

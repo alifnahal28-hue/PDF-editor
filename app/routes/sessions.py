@@ -89,13 +89,14 @@ def session_info(sid: str):
 def undo(sid: str):
     mgr = get_session_manager()
     sess = mgr.get_session(sid)
-    if not sess.undo():
-        return jsonify({"error": "Nothing to undo"}), 400
-    mgr.sync_store(sess, f"Undo: {sess.labels[sess.cursor]}")
     data = request.get_json(silent=True) or {}
     pidx = int(data.get("page_index", 0))
-    doc_state = sess.state_dict()
-    doc_state["page_data"] = mgr.active_page_data(sess, pidx)
+    with sess.lock:
+        if not sess.undo():
+            return jsonify({"error": "Nothing to undo"}), 400
+        mgr.sync_store(sess, f"Undo: {sess.labels[sess.cursor]}")
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = mgr.active_page_data(sess, pidx)
     return jsonify(doc_state)
 
 
@@ -103,13 +104,14 @@ def undo(sid: str):
 def redo(sid: str):
     mgr = get_session_manager()
     sess = mgr.get_session(sid)
-    if not sess.redo():
-        return jsonify({"error": "Nothing to redo"}), 400
-    mgr.sync_store(sess, f"Redo: {sess.labels[sess.cursor]}")
     data = request.get_json(silent=True) or {}
     pidx = int(data.get("page_index", 0))
-    doc_state = sess.state_dict()
-    doc_state["page_data"] = mgr.active_page_data(sess, pidx)
+    with sess.lock:
+        if not sess.redo():
+            return jsonify({"error": "Nothing to redo"}), 400
+        mgr.sync_store(sess, f"Redo: {sess.labels[sess.cursor]}")
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = mgr.active_page_data(sess, pidx)
     return jsonify(doc_state)
 
 

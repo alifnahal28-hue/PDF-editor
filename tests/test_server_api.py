@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pymupdf
 import pytest
@@ -143,3 +144,63 @@ def test_session_idle_ttl_cleanup(tmp_path):
         # Persisted project can still be lazily reopened afterward
         info = c.get(f"/api/sessions/{sid}/info")
         assert info.status_code == 200
+
+
+def test_per_session_lock_concurrent_edits(tmp_path):
+    app = create_app(sessions_root=str(tmp_path / "lock_root"))
+    mgr = app.extensions["session_manager"]
+    with app.test_client() as c:
+        res = c.post(
+            "/api/sessions/upload",
+            data={"file": (io.BytesIO(_pdf_bytes("Concurrent")), "lock.pdf")},
+            content_type="multipart/form-data",
+        )
+        sid = res.get_json()["session_id"]
+
+    def do_rotate(_idx):
+        with app.test_client() as tc:
+            return tc.post(
+                f"/api/sessions/{sid}/pages/rotate",
+                json={"page_index": 0, "angle": 90},
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(do_rotate, range(6)))
+
+    assert all(code == 200 for code in statuses)
+    sess = mgr.sessions[sid]
+    assert len(sess.snapshots) == 7  # 1 initial + 6 edits
+    assert sess.cursor == 6
+
+
+def test_500_errors_are_sanitized_and_invalid_images_rejected(client, monkeypatch):
+    res = client.post(
+        "/api/sessions/upload",
+        data={"file": (io.BytesIO(_pdf_bytes("Errors")), "err.pdf")},
+        content_type="multipart/form-data",
+    )
+    sid = res.get_json()["session_id"]
+
+    # Invalid image bytes rejected with 400
+    res_img = client.post(
+        f"/api/sessions/{sid}/images/add",
+        json={"page_index": 0, "bbox": [10, 10, 50, 50], "image_b64": "bm90LWFuLWltYWdl"},
+    )
+    assert res_img.status_code == 400
+    assert "valid image" in res_img.get_json()["error"]
+
+    # Simulated internal crash must NOT leak raw exception / path details
+    from app import pdf_editor_engine
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("secret internal path /etc/shadow leaked")
+
+    monkeypatch.setattr(pdf_editor_engine, "rotate_page", boom)
+    res_500 = client.post(
+        f"/api/sessions/{sid}/pages/rotate",
+        json={"page_index": 0, "angle": 90},
+    )
+    assert res_500.status_code == 500
+    err_msg = res_500.get_json()["error"]
+    assert "secret internal path" not in err_msg
+    assert err_msg == "An internal server error occurred."

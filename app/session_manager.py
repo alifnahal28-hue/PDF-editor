@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import threading
@@ -15,6 +16,7 @@ import pymupdf
 from app import pdf_inspector
 from app.projects_store import ProjectStore
 
+logger = logging.getLogger(__name__)
 DEFAULT_SESSION_TTL_SECONDS = 3600.0  # 1 hour
 
 
@@ -29,6 +31,7 @@ class PdfSession:
     cursor: int = -1
     labels: list[str] = field(default_factory=list)
     last_accessed: float = field(default_factory=time.time)
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def touch(self, now: float | None = None) -> None:
         self.last_accessed = time.time() if now is None else now
@@ -38,31 +41,32 @@ class PdfSession:
         return self.snapshots[self.cursor]
 
     def push_snapshot(self, path: str, label: str = "Edit") -> None:
-        self.touch()
-        # Discard redo branch
-        for old in self.snapshots[self.cursor + 1 :]:
-            if os.path.exists(old):
-                try:
-                    os.remove(old)
-                except OSError:
-                    pass
-        self.snapshots = self.snapshots[: self.cursor + 1]
-        self.labels = self.labels[: self.cursor + 1]
+        with self.lock:
+            self.touch()
+            # Discard redo branch
+            for old in self.snapshots[self.cursor + 1 :]:
+                if os.path.exists(old):
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass
+            self.snapshots = self.snapshots[: self.cursor + 1]
+            self.labels = self.labels[: self.cursor + 1]
 
-        # Keep up to 40 history states per session to bound disk usage
-        if len(self.snapshots) >= 40:
-            dropped = self.snapshots.pop(0)
-            self.labels.pop(0)
-            if os.path.exists(dropped):
-                try:
-                    os.remove(dropped)
-                except OSError:
-                    pass
-            self.cursor -= 1
+            # Keep up to 40 history states per session to bound disk usage
+            if len(self.snapshots) >= 40:
+                dropped = self.snapshots.pop(0)
+                self.labels.pop(0)
+                if os.path.exists(dropped):
+                    try:
+                        os.remove(dropped)
+                    except OSError:
+                        pass
+                self.cursor -= 1
 
-        self.snapshots.append(path)
-        self.labels.append(label)
-        self.cursor = len(self.snapshots) - 1
+            self.snapshots.append(path)
+            self.labels.append(label)
+            self.cursor = len(self.snapshots) - 1
 
     def next_snapshot_path(self) -> str:
         return os.path.join(self.work_dir, f"rev_{uuid.uuid4().hex[:10]}.pdf")
@@ -74,18 +78,20 @@ class PdfSession:
         return 0 <= self.cursor < len(self.snapshots) - 1
 
     def undo(self) -> bool:
-        self.touch()
-        if not self.can_undo():
-            return False
-        self.cursor -= 1
-        return True
+        with self.lock:
+            self.touch()
+            if not self.can_undo():
+                return False
+            self.cursor -= 1
+            return True
 
     def redo(self) -> bool:
-        self.touch()
-        if not self.can_redo():
-            return False
-        self.cursor += 1
-        return True
+        with self.lock:
+            self.touch()
+            if not self.can_redo():
+                return False
+            self.cursor += 1
+            return True
 
     def cleanup_snapshots(self) -> None:
         """Delete transient revision/temp PDF files while preserving persisted project files."""
@@ -113,16 +119,17 @@ class PdfSession:
         return f"{self.cursor}_{os.path.splitext(os.path.basename(self.current_pdf))[0]}"
 
     def state_dict(self) -> dict[str, Any]:
-        info = dict(pdf_inspector.inspect_document(self.current_pdf, include_xobjects=False))
-        info["session_id"] = self.session_id
-        info["filename"] = self.filename
-        info["revision"] = self.revision
-        info["can_undo"] = self.can_undo()
-        info["can_redo"] = self.can_redo()
-        info["history_index"] = self.cursor
-        info["history_count"] = len(self.snapshots)
-        info["last_action"] = self.labels[self.cursor] if self.cursor >= 0 else ""
-        return info
+        with self.lock:
+            info = dict(pdf_inspector.inspect_document(self.current_pdf, include_xobjects=False))
+            info["session_id"] = self.session_id
+            info["filename"] = self.filename
+            info["revision"] = self.revision
+            info["can_undo"] = self.can_undo()
+            info["can_redo"] = self.can_redo()
+            info["history_index"] = self.cursor
+            info["history_count"] = len(self.snapshots)
+            info["last_action"] = self.labels[self.cursor] if self.cursor >= 0 else ""
+            return info
 
 
 class SessionManager:
@@ -155,8 +162,8 @@ class SessionManager:
                 last_action=label,
                 page_count=page_count,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to sync project store for %s: %s", sess.session_id, exc)
 
     def cleanup_expired(self, now: float | None = None) -> list[str]:
         """Evict idle sessions past `idle_ttl_seconds` and delete their transient snapshot files."""

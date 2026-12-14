@@ -11,13 +11,19 @@
   --rail-bg: #18191b;
   --rail-hover: #27292e;
   --rail-active: #2e3038;
-  --violet: #7d2ae8;
-  --violet-bright: #8b3dff;
-  --violet-hover: #6c21d0;
-  --violet-soft: rgba(125, 42, 232, 0.1);
-  --teal: #00c4cc;
-  --canva-grad: linear-gradient(90deg, #00c4cc 0%, #5632fa 54%, #7d2ae8 100%);
-  --canva-hero-grad: linear-gradient(125deg, #00c4cc 0%, #4e38f7 52%, #8b3dff 100%);
+  --accent: #2563eb;
+  --accent-bright: #3b82f6;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --brand-grad: linear-gradient(90deg, #1d4ed8 0%, #2563eb 55%, #3b82f6 100%);
+  --brand-hero-grad: linear-gradient(135deg, #0f172a 0%, #1e3a8a 52%, #2563eb 100%);
+  --violet: var(--accent);
+  --violet-bright: var(--accent-bright);
+  --violet-hover: var(--accent-hover);
+  --violet-soft: var(--accent-soft);
+  --teal: #0ea5e9;
+  --canva-grad: var(--brand-grad);
+  --canva-hero-grad: var(--brand-hero-grad);
   --danger: #e11d48;
   --radius: 10px;
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
@@ -27,6 +33,19 @@
 
 * {
   box-sizing: border-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 html, body {

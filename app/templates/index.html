@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniPDF v{{ app_version }} — Canva-Style PDF Editor &amp; Watermark Studio</title>
+  <title>OmniPDF Studio v{{ app_version }} — PDF Editor &amp; Watermark Studio</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
 </head>
 <body data-initial-session="{{ initial_session_id }}" data-app-version="{{ app_version }}">
@@ -156,10 +156,10 @@
         <div class="top-divider"></div>
 
         <div class="undo-redo-group">
-          <button id="btnUndo" class="btn-top-icon" disabled title="Undo (Ctrl+Z)">
+          <button id="btnUndo" class="btn-top-icon" disabled title="Undo (Ctrl+Z)" aria-label="Undo">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
           </button>
-          <button id="btnRedo" class="btn-top-icon" disabled title="Redo (Ctrl+Y)">
+          <button id="btnRedo" class="btn-top-icon" disabled title="Redo (Ctrl+Y)" aria-label="Redo">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
           </button>
         </div>
@@ -276,7 +276,7 @@
             <div class="canva-btn-pair">
               <button id="btnToggleInpaintTool" class="btn-canva-subtle">Brush Eraser</button>
               <button id="btnApplyInpaintMask" class="btn-canva-primary" disabled>Apply</button>
-              <button id="btnClearInpaintMask" class="btn-canva-icon-sm" title="Clear Brush Strokes">✕</button>
+              <button id="btnClearInpaintMask" class="btn-canva-icon-sm" title="Clear Brush Strokes" aria-label="Clear Brush Strokes">✕</button>
             </div>
           </div>
         </div>
@@ -400,11 +400,11 @@
             <button id="btnSaveMetadata" class="btn-canva-subtle full-w">Save Metadata</button>
           </div>
           <details class="canva-card advanced-details">
-            <summary class="canva-card-title">Advanced: Raw PDF Stream</summary>
+            <summary class="canva-card-title">Advanced: Edit Page Code</summary>
             <div class="advanced-body">
-              <button id="btnLoadRawStream" class="btn-canva-sm full-w">Load Current Page Stream</button>
-              <textarea id="rawStreamEditor" class="code-editor" rows="7" spellcheck="false" placeholder="Click Load Current Page Stream..."></textarea>
-              <button id="btnSaveRawStream" class="btn-canva-danger full-w">Apply Raw Stream</button>
+              <button id="btnLoadRawStream" class="btn-canva-sm full-w">Load Current Page Code</button>
+              <textarea id="rawStreamEditor" class="code-editor" rows="7" spellcheck="false" placeholder="Click Load Current Page Code..."></textarea>
+              <button id="btnSaveRawStream" class="btn-canva-danger full-w">Apply Page Code</button>
             </div>
           </details>
         </div>
@@ -464,10 +464,10 @@
       <div class="timeline-zoom-bar">
         <span id="pageCounterLabel" class="page-counter">Page 1 / 1</span>
         <div class="zoom-pill">
-          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out">-</button>
+          <button id="btnZoomOut" class="zoom-btn" title="Zoom Out" aria-label="Zoom Out">-</button>
           <span id="zoomLabel">100%</span>
-          <button id="btnZoomIn" class="zoom-btn" title="Zoom In">+</button>
-          <button id="btnZoomFit" class="zoom-btn zoom-fit" title="Fit to Window">Fit</button>
+          <button id="btnZoomIn" class="zoom-btn" title="Zoom In" aria-label="Zoom In">+</button>
+          <button id="btnZoomFit" class="zoom-btn zoom-fit" title="Fit to Window" aria-label="Fit to Window">Fit</button>
         </div>
       </div>
     </footer>

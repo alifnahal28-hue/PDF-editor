@@ -1269,7 +1269,7 @@
     if (ocgs && ocgs.length) {
       const grp = document.createElement("div");
       grp.className = "el-group";
-      grp.innerHTML = `<div class="el-group-head"><span>Layers (OCG)</span><span>${ocgs.length}</span></div>`;
+      grp.innerHTML = `<div class="el-group-head"><span>Show or Hide Layers</span><span>${ocgs.length}</span></div>`;
       ocgs.forEach((o) => {
         if (q && !o.name.toLowerCase().includes(q)) return;
         const row = document.createElement("div");
