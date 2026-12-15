@@ -43,13 +43,23 @@ Open `http://127.0.0.1:5055` (or pass a PDF path: `python run.py path\to\file.pd
 
 ## Production Deployment
 
-Use a single worker process with threads (sessions live in-memory and `ProjectStore` writes locally) and set `OMNIPDF_DATA_DIR` to a persistent disk path if deploying on a PaaS:
+Use a single worker process with threads (`--workers 1 --threads 4`) and set `OMNIPDF_DATA_DIR` to a persistent disk path if deploying on a PaaS:
 
 ```bash
 gunicorn --workers 1 --threads 4 --bind 0.0.0.0:$PORT wsgi:app
 ```
 
 > **Linux Containers**: `opencv-python` requires `libgl1` and `libglib2.0-0` installed in the system image, and installing `fonts-dejavu-core` enables cross-platform Unicode & scanned demo fonts.
+
+### Single-Worker Restart Limits & Scaling Plan
+
+- **Single-Worker & Per-Session Locking**: Within a single process, each open PDF gets a `PdfSession` protected by a per-session `threading.RLock` (`app/session_manager.py` & `app/request_helpers.py`), ensuring concurrent requests to the same session cannot corrupt its snapshot stack or Undo/Redo cursor.
+- **Restart & Idle Eviction Behavior**: Active `PdfSession` objects and transient `rev_*.pdf` undo/redo snapshots live in memory and local scratch storage for that worker process. If the server restarts, recycles, or evicts an idle session (`OMNIPDF_SESSION_TTL`, default `3600` seconds), **only the latest saved PDF (`latest.pdf`), cover thumbnail (`thumb.png`), and metadata (`projects_index.json`) persist**—the in-memory Undo/Redo history does not survive restarts.
+- **Multi-Worker Scaling Plan (Still To Do If Scaling)**: Do **not** increase Gunicorn `--workers` above `1` with the current store. To scale horizontally across multiple workers or instances:
+  1. **Externalize Session & Undo State to Redis or a Database**: Store `PdfSession` metadata (`cursor`, snapshot list, action labels, `filename`, `last_accessed`) in Redis (with TTL) or PostgreSQL instead of the in-process `SessionManager.sessions` dictionary.
+  2. **Distributed Per-Session Locks**: Replace the in-process `threading.RLock` with a Redis distributed lock (e.g., `SET ... NX PX`) or database row-level locking (`SELECT ... FOR UPDATE`) so edits across workers serialize safely.
+  3. **Shared Storage & Transactional Project Index**: Store `latest.pdf`, `thumb.png`, and `rev_*.pdf` snapshots in shared object storage (S3-compatible bucket or shared POSIX volume) and replace `projects_index.json` with database records.
+  4. **Content-Addressed Caching**: Key `pdf_inspector` page/render caches by immutable revision ID/content hash or back them with Redis so all workers serve consistent state.
 
 ## Running Tests
 

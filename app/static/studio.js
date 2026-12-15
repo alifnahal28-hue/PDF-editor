@@ -431,6 +431,9 @@
       await fetchAndApplyPage(state.pageIndex);
     }
     renderTimeline(refreshAllThumbs);
+    if (docPayload.sync_warning) {
+      showToast(docPayload.sync_warning, true);
+    }
   }
 
   function applyLoadedPageData(pdata) {
@@ -471,7 +474,7 @@
     const merged = { ...resp.doc, page_data: resp.page_data };
     const countChanged = !state.doc || state.doc.page_count !== merged.page_count;
     await enterStudioWithDoc(merged, true, refreshAllThumbs || countChanged);
-    showToast(statusLabel || "Saved");
+    showToast(resp.sync_warning || statusLabel || "Saved", Boolean(resp.sync_warning));
     setStatus("Click any element to edit · Double-click text to type");
     return resp;
   }

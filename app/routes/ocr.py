@@ -18,7 +18,8 @@ def ocr_route(sid: str):
     mode = d.get("mode", "preview")
     dpi = int(d.get("dpi", 200))
     if mode == "preview":
-        items = ocr_engine.run_ocr_on_page(sess.current_pdf, pidx, dpi=dpi)
+        with sess.lock:
+            items = ocr_engine.run_ocr_on_page(sess.current_pdf, pidx, dpi=dpi)
         return jsonify({"items": items})
     return apply_edit(
         sid,

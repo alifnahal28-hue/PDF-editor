@@ -1,4 +1,13 @@
-"""Session lifecycle management, Undo/Redo snapshot history, and idle TTL cleanup."""
+"""Session lifecycle management, per-session locking, Undo/Redo snapshots, and idle TTL cleanup.
+
+Architecture note:
+    Active `PdfSession` objects and `rev_*.pdf` undo/redo snapshot stacks are held in-memory
+    per worker process and guarded by per-session `threading.RLock` instances. Because only
+    `latest.pdf` and `thumb.png` are persisted to `ProjectStore`, undo/redo history does not
+    survive server restarts or TTL eviction (`OMNIPDF_SESSION_TTL`). Scaling beyond a single
+    worker process requires moving session state and locks to a shared store such as Redis or
+    a database backed by shared object storage.
+"""
 
 from __future__ import annotations
 
@@ -34,11 +43,13 @@ class PdfSession:
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def touch(self, now: float | None = None) -> None:
-        self.last_accessed = time.time() if now is None else now
+        with self.lock:
+            self.last_accessed = time.time() if now is None else now
 
     @property
     def current_pdf(self) -> str:
-        return self.snapshots[self.cursor]
+        with self.lock:
+            return self.snapshots[self.cursor]
 
     def push_snapshot(self, path: str, label: str = "Edit") -> None:
         with self.lock:
@@ -72,10 +83,12 @@ class PdfSession:
         return os.path.join(self.work_dir, f"rev_{uuid.uuid4().hex[:10]}.pdf")
 
     def can_undo(self) -> bool:
-        return self.cursor > 0
+        with self.lock:
+            return self.cursor > 0
 
     def can_redo(self) -> bool:
-        return 0 <= self.cursor < len(self.snapshots) - 1
+        with self.lock:
+            return 0 <= self.cursor < len(self.snapshots) - 1
 
     def undo(self) -> bool:
         with self.lock:
@@ -96,27 +109,29 @@ class PdfSession:
     def cleanup_snapshots(self) -> None:
         """Delete transient revision/temp PDF files while preserving persisted project files."""
         preserve = {"latest.pdf", "thumb.png"}
-        if not os.path.isdir(self.work_dir):
-            return
-        has_persisted = os.path.isfile(os.path.join(self.work_dir, "latest.pdf"))
-        if not has_persisted:
-            shutil.rmtree(self.work_dir, ignore_errors=True)
-            return
-        for entry in os.listdir(self.work_dir):
-            if entry in preserve:
-                continue
-            target = os.path.join(self.work_dir, entry)
-            try:
-                if os.path.isdir(target):
-                    shutil.rmtree(target, ignore_errors=True)
-                else:
-                    os.remove(target)
-            except OSError:
-                pass
+        with self.lock:
+            if not os.path.isdir(self.work_dir):
+                return
+            has_persisted = os.path.isfile(os.path.join(self.work_dir, "latest.pdf"))
+            if not has_persisted:
+                shutil.rmtree(self.work_dir, ignore_errors=True)
+                return
+            for entry in os.listdir(self.work_dir):
+                if entry in preserve:
+                    continue
+                target = os.path.join(self.work_dir, entry)
+                try:
+                    if os.path.isdir(target):
+                        shutil.rmtree(target, ignore_errors=True)
+                    else:
+                        os.remove(target)
+                except OSError:
+                    pass
 
     @property
     def revision(self) -> str:
-        return f"{self.cursor}_{os.path.splitext(os.path.basename(self.current_pdf))[0]}"
+        with self.lock:
+            return f"{self.cursor}_{os.path.splitext(os.path.basename(self.current_pdf))[0]}"
 
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
@@ -151,9 +166,10 @@ class SessionManager:
         else:
             self.idle_ttl_seconds = DEFAULT_SESSION_TTL_SECONDS
         self.sessions: dict[str, PdfSession] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
-    def sync_store(self, sess: PdfSession, label: str, page_count: int | None = None) -> None:
+    def sync_store(self, sess: PdfSession, label: str, page_count: int | None = None) -> str | None:
+        """Persist latest PDF + thumbnail to ProjectStore; log full errors and return warning text on failure."""
         try:
             self.store.upsert_project(
                 project_id=sess.session_id,
@@ -162,8 +178,10 @@ class SessionManager:
                 last_action=label,
                 page_count=page_count,
             )
-        except Exception as exc:
-            logger.warning("Failed to sync project store for %s: %s", sess.session_id, exc)
+            return None
+        except Exception:
+            logger.exception("Failed to sync project store for session %s (%s)", sess.session_id, label)
+            return "Changes were applied in your current session, but saving to Recent Projects failed."
 
     def cleanup_expired(self, now: float | None = None) -> list[str]:
         """Evict idle sessions past `idle_ttl_seconds` and delete their transient snapshot files."""
@@ -203,7 +221,7 @@ class SessionManager:
             sess.push_snapshot(first_path, label=label)
             with self._lock:
                 self.sessions[sid] = sess
-            self.sync_store(sess, label)
+            sess.last_sync_warning = self.sync_store(sess, label)  # type: ignore[attr-defined]
             return sess
         except Exception:
             if not existed:
@@ -215,17 +233,17 @@ class SessionManager:
         self.cleanup_expired()
         with self._lock:
             sess = self.sessions.get(sid)
-        if sess:
-            sess.touch()
-            return sess
-        # Lazily reopen persisted project if server restarted or session expired
-        latest_pdf, _, fname = self.store.get_project_paths(sid)
-        return self.new_session(
-            fname,
-            lambda dst: shutil.copyfile(latest_pdf, dst),
-            label="Reopened",
-            sid=sid,
-        )
+            if sess:
+                sess.touch()
+                return sess
+            # Lazily reopen persisted project if server restarted or session expired
+            latest_pdf, _, fname = self.store.get_project_paths(sid)
+            return self.new_session(
+                fname,
+                lambda dst: shutil.copyfile(latest_pdf, dst),
+                label="Reopened",
+                sid=sid,
+            )
 
     def remove_session(self, sid: str) -> None:
         with self._lock:
@@ -235,11 +253,14 @@ class SessionManager:
 
     def rename_session(self, sid: str, filename: str) -> None:
         with self._lock:
-            if sid in self.sessions:
-                self.sessions[sid].filename = filename
+            sess = self.sessions.get(sid)
+        if sess is not None:
+            with sess.lock:
+                sess.filename = filename
 
     def active_page_data(self, sess: PdfSession, pidx_hint: int | None = None) -> dict[str, Any]:
-        doc_state = sess.state_dict()
-        pcount = max(1, int(doc_state.get("page_count", 1)))
-        idx = max(0, min(pcount - 1, int(pidx_hint if pidx_hint is not None else 0)))
-        return pdf_inspector.inspect_page(sess.current_pdf, idx)
+        with sess.lock:
+            doc_state = sess.state_dict()
+            pcount = max(1, int(doc_state.get("page_count", 1)))
+            idx = max(0, min(pcount - 1, int(pidx_hint if pidx_hint is not None else 0)))
+            return pdf_inspector.inspect_page(sess.current_pdf, idx)

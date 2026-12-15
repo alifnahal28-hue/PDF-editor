@@ -1,4 +1,8 @@
-"""Flask application factory for OmniPDF Studio."""
+"""Flask application factory for OmniPDF Studio.
+
+Note: Sessions and Undo/Redo history are process-local (`SessionManager`) and must run under
+a single worker process (`--workers 1 --threads N`). See `README.md` for multi-worker scaling.
+"""
 
 from __future__ import annotations
 

@@ -17,6 +17,13 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
 
 
+class ProjectNotFoundError(KeyError):
+    """Raised when a persisted project or its assets do not exist."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else "Project not found"
+
+
 class ProjectStore:
     """Persists worked-on PDF projects and page-1 thumbnails under `root_dir`."""
 
@@ -149,7 +156,7 @@ class ProjectStore:
                     target = it
                     break
             if target is None:
-                raise KeyError(f"Unknown project {project_id}")
+                raise ProjectNotFoundError(f"Unknown project {project_id}")
             self._write_index(items)
             return target
 
@@ -163,14 +170,14 @@ class ProjectStore:
                 shutil.rmtree(pdir, ignore_errors=True)
 
     def get_project_paths(self, project_id: str) -> tuple[str, str, str]:
-        """Return (latest_pdf_path, thumb_path, filename) or raise KeyError."""
+        """Return (latest_pdf_path, thumb_path, filename) or raise ProjectNotFoundError."""
         self.validate_id(project_id)
         pdir = os.path.join(self.root_dir, project_id)
         latest_pdf = os.path.join(pdir, "latest.pdf")
         thumb_path = os.path.join(pdir, "thumb.png")
         with self._lock:
             if not os.path.isfile(latest_pdf):
-                raise KeyError(f"Project {project_id} not found")
+                raise ProjectNotFoundError(f"Project {project_id} not found")
             filename = "document.pdf"
             for it in self._read_index():
                 if it.get("project_id") == project_id:

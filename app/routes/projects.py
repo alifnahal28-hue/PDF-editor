@@ -7,6 +7,7 @@ import os
 from flask import Blueprint, current_app, jsonify, render_template, request, send_file
 
 from app import __version__
+from app.projects_store import ProjectNotFoundError
 from app.request_helpers import get_project_store, get_session_manager
 
 projects_bp = Blueprint("projects", __name__)
@@ -35,7 +36,7 @@ def list_projects():
 def project_thumb(pid: str):
     _, thumb_path, _ = get_project_store().get_project_paths(pid)
     if not os.path.isfile(thumb_path):
-        raise KeyError(f"Thumbnail not found for {pid}")
+        raise ProjectNotFoundError(f"Thumbnail not found for {pid}")
     resp = send_file(thumb_path, mimetype="image/png")
     resp.headers["Cache-Control"] = "public, max-age=3600"
     return resp
@@ -47,8 +48,9 @@ def open_project(pid: str):
     sess = mgr.get_session(pid)
     data = request.get_json(silent=True) or {}
     pidx = int(data.get("page_index", 0))
-    doc_state = sess.state_dict()
-    doc_state["page_data"] = mgr.active_page_data(sess, pidx)
+    with sess.lock:
+        doc_state = sess.state_dict()
+        doc_state["page_data"] = mgr.active_page_data(sess, pidx)
     return jsonify(doc_state)
 
 

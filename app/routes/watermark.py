@@ -13,7 +13,9 @@ watermark_bp = Blueprint("watermark", __name__)
 @watermark_bp.route("/api/sessions/<sid>/watermarks", methods=["GET"])
 def scan_watermarks(sid: str):
     sess = get_session_manager().get_session(sid)
-    return jsonify(watermark_engine.detect_watermarks(sess.current_pdf))
+    with sess.lock:
+        scan = watermark_engine.detect_watermarks(sess.current_pdf)
+    return jsonify(scan)
 
 
 @watermark_bp.route("/api/sessions/<sid>/watermarks/remove", methods=["POST"])

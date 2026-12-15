@@ -911,9 +911,12 @@ def update_raw_stream(pdf_path: str, out_path: str, page_index: int, stream_text
     raw_bytes = stream_text.encode("latin-1", errors="replace")
     # Validate syntax before committing
     with pikepdf.open(pdf_path) as pdf:
-        tmp_stream = pdf.make_stream(raw_bytes)
-        insts = pikepdf.parse_content_stream(tmp_stream)
-        normalized_bytes = pikepdf.unparse_content_stream(insts)
+        try:
+            tmp_stream = pdf.make_stream(raw_bytes)
+            insts = pikepdf.parse_content_stream(tmp_stream)
+            normalized_bytes = pikepdf.unparse_content_stream(insts)
+        except Exception as exc:
+            raise ValueError("Invalid PDF content stream syntax.") from exc
         pdf.pages[page_index].Contents = pdf.make_stream(normalized_bytes)
         pdf.save(out_path)
     return {"ok": True, "instruction_count": len(insts)}

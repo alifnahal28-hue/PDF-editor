@@ -15,7 +15,8 @@ editing_bp = Blueprint("editing", __name__)
 @editing_bp.route("/api/sessions/<sid>/images/<int:xref>", methods=["GET"])
 def get_image(sid: str, xref: int):
     sess = get_session_manager().get_session(sid)
-    raw, mime = pdf_inspector.extract_image_data_uri(sess.current_pdf, xref)
+    with sess.lock:
+        raw, mime = pdf_inspector.extract_image_data_uri(sess.current_pdf, xref)
     dl = request.args.get("download") == "1"
     ext = "jpg" if mime == "image/jpeg" else mime.split("/")[-1]
     return send_file(
